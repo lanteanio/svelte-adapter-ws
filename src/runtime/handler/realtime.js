@@ -66,7 +66,7 @@ import {
 	createWaitingRoomRequest, sendWaitingRoomPage, buildAccessibleCapacityRefusalPage,
 	jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, createPollCounter
 } from '../utils/upgrade-admission.js';
-import { createPosture } from '../utils/pressure.js';
+import { createPosture, recordAdmissionRefusal } from '../utils/pressure.js';
 import { startPostureExport } from '../utils/posture-export.js';
 import { hasMultipleWorkers } from './cluster-sequence-policy.js';
 import { createConsistencyAuditor } from '../auditor.js';
@@ -1360,10 +1360,9 @@ export async function handleUpgrade(req, socket, head) {
 
 	// Siege refuses every NEW upgrade at static-serve cost, even while the gate
 	// has free slots - no slot is acquired, so an existing connection is never
-	// touched. Counted as an over-capacity reject so an auto posture stays
-	// escalated.
+	// touched.
 	if (postureLevel() === 'siege') {
-		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
+		recordAdmissionRefusal(counters.activePosture, 'siege');
 		noteUpgradeRejection(undefined, 'siege', req);
 		serveUpgradeRefusal();
 		return;
@@ -1380,7 +1379,7 @@ export async function handleUpgrade(req, socket, head) {
 	if (!handshakeAcquired) {
 		// Count the over-capacity reject (and only this one) so the posture's
 		// rolling reject rate reflects true gate pressure.
-		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
+		recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
 		if (!isCursor) admission.noteCapacityRejection();
 		noteUpgradeRejection(undefined, isCursor ? 'cursor_lane' : 'over_capacity', req);
 		serveUpgradeRefusal();
@@ -1409,7 +1408,7 @@ export async function handleUpgrade(req, socket, head) {
 	}
 	/** @param {Record<string, string>} collected the handshake's header set */
 	function rejectDeferredOverflow(collected) {
-		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
+		recordAdmissionRefusal(counters.activePosture, 'deferred_overflow');
 		noteUpgradeRejection(collected, 'deferred_overflow', directPeerTrusted);
 		mUpgradeDeferredRejected?.inc();
 		releaseInFlight();
@@ -1419,7 +1418,7 @@ export async function handleUpgrade(req, socket, head) {
 	// The whole-lifetime connection permit is reserved across the handshake
 	// too, so concurrent upgrades cannot overshoot the live-connection ceiling.
 	if (!admission.tryAcquireConnection()) {
-		if (counters.activePosture !== null) counters.activePosture.recordCapacityReject();
+		recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 		noteUpgradeRejection(undefined, 'connection_capacity', req);
 		releaseInFlight();
 		serveUpgradeRefusal();
@@ -1456,6 +1455,30 @@ export async function handleUpgrade(req, socket, head) {
 	const effective = resolveTransportAddress(req.socket, direct);
 	const directPeerTrusted = isTrustedProxyPeer(direct, effective);
 	const clientIp = resolveClientIp(effective, headers, direct);
+
+	// The origin stands before the limit per address, as at the authenticate
+	// door: a page of another site cannot choose its Origin, and its refused
+	// attempts must not spend the limit of everybody behind its visitor's
+	// address.
+	if (!isOriginAllowed(headers['origin'], headers, {
+		directPeerTrusted,
+		allowedOrigins: ALLOWED_ORIGINS,
+		pinnedOrigin,
+		// The proxy headers the deployment trusts: without them the check
+		// falls back to the client-controlled Host and the direct scheme,
+		// which behind a TLS-terminating proxy 403s every real browser and
+		// behind no proxy compares two attacker-controlled headers.
+		hostHeader: host_header,
+		protocolHeader: protocol_header,
+		portHeader: port_header,
+		isTls: is_tls,
+		hasUpgradeHook: !!wsModule.upgrade
+	})) {
+		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
+		refuseUpgrade(socket, 403, 'Origin not allowed');
+		releaseInFlight();
+		return;
+	}
 
 	const overRate = upgradeRateLimiter.exceeded(clientIp, now());
 	const addressPermit = !overRate && tryAcquireAddress !== null ? tryAcquireAddress(clientIp) : null;
@@ -1498,26 +1521,6 @@ export async function handleUpgrade(req, socket, head) {
 	}
 
 	if (addressPermit !== null) connectionPermitHeld = addressPermit;
-
-	if (!isOriginAllowed(headers['origin'], headers, {
-		directPeerTrusted,
-		allowedOrigins: ALLOWED_ORIGINS,
-		pinnedOrigin,
-		// The proxy headers the deployment trusts: without them the check
-		// falls back to the client-controlled Host and the direct scheme,
-		// which behind a TLS-terminating proxy 403s every real browser and
-		// behind no proxy compares two attacker-controlled headers.
-		hostHeader: host_header,
-		protocolHeader: protocol_header,
-		portHeader: port_header,
-		isTls: is_tls,
-		hasUpgradeHook: !!wsModule.upgrade
-	})) {
-		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
-		refuseUpgrade(socket, 403, 'Origin not allowed');
-		releaseInFlight();
-		return;
-	}
 
 	const wsRequestId = resolveRequestId(headers['x-request-id']) || randomUuid();
 

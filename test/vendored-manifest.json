@@ -5141,6 +5141,10 @@
 			{
 				"lead": "export const FIXTURE_VARIANTS = {\n",
 				"ours": "export const FIXTURE_VARIANTS = {\n\tupgradeanswers: { out: 'build-upgrade-answers', handler: './src/hooks.ws.upgrade-answers.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },\n"
+			},
+			{
+				"lead": "\t// Deliberately omits `websocket.metrics`: the app registers its single\n",
+				"ours": "\t// Every limit in front of a new connection at once, sampled fast enough to\n\t// watch the protection posture move.\n\tupgradedoor: {\n\t\tout: 'build-upgrade-door',\n\t\thandler: null,\n\t\twebsocket: {\n\t\t\tallowedOrigins: 'same-origin',\n\t\t\tauthorizeWireSubscribe: false,\n\t\t\tprotection: 'auto',\n\t\t\tpressure: { sampleIntervalMs: 200 },\n\t\t\tupgradeAdmission: { maxConcurrent: 2, maxConnections: 4, maxConnectionsPerIp: 3 }\n\t\t}\n\t},\n\n\t// Deliberately omits `websocket.metrics`: the app registers its single\n"
 			}
 		]
 	},
@@ -5676,8 +5680,12 @@
 				"ours": "// Pure-function coverage for the graduated protection posture and the capacity\n// reason override. These tests drive the exported helpers directly, so they\n// evaluate identically under every pool worker and cannot flake on cross-file\n// module-load ordering. The live createTestServer coupling lives in\n// protection-posture.test.js."
 			},
 			{
-				"lead": "import {\n\tcreatePosture,\n\tapplyCapacityReason,\n\tcreateUpgradeAdmission,\n\tcomputePressureReason\n} from '../src/runtime/utils.js';",
-				"ours": "import { createPosture, applyCapacityReason, computePressureReason } from '../src/runtime/utils/pressure.js';\nimport { createUpgradeAdmission } from '../src/runtime/utils/upgrade-admission.js';"
+				"lead": "import {\n\tcreatePosture,\n\trecordAdmissionRefusal,\n\tapplyCapacityReason,\n\tcreateUpgradeAdmission,\n\tcomputePressureReason\n} from '../src/runtime/utils.js';",
+				"ours": "import { createPosture, recordAdmissionRefusal, applyCapacityReason, computePressureReason } from '../src/runtime/utils/pressure.js';\nimport { createUpgradeAdmission } from '../src/runtime/utils/upgrade-admission.js';"
+			},
+			{
+				"lead": "for (const rel of ['src/runtime/handler.js', 'src/testing.js'])",
+				"ours": "for (const rel of ['src/runtime/handler/realtime.js', 'src/testing.js'])"
 			}
 		]
 	},
@@ -9023,5 +9031,8 @@
 	},
 	{
 		"file": "test/gone-visitor-real.test.js"
+	},
+	{
+		"file": "test/upgrade-door-real.test.js"
 	}
 ]

@@ -12,6 +12,8 @@
 	},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declaration files that were carried from a later commit, exportsDeclarations single declarations of a file.",
 	"fileRevisions": {
+		"test/protection-posture-unit.test.js": "00b0278b",
+		"test/upgrade-door-real.test.js": "ee99d897",
 		"test/cursor-attach-in-hook.test.js": "0b436e8a",
 		"test/cluster-relay-attach-gate.test.js": "45ba04fd",
 		"src/runtime/utils/ws-compress.js": "12596fe8",
@@ -422,7 +424,7 @@
 		"src/runtime/utils/rate-limiter.js": "a2c62a2f",
 		"src/runtime/utils/trusted-proxies.js": "0c7b7c1d",
 		"test/ip-normalization-security.test.js": "a47dea676df1",
-		"src/runtime/utils/origin.js": "f393816e",
+		"src/runtime/utils/origin.js": "ee99d897",
 		"test/origin-port-proxy-real.test.js": "1b17bf0d",
 		"test/origin-hardening.test.js": "c1b49347",
 		"test/groups.test.js": "74990b8d",
@@ -696,6 +698,52 @@
 		"test/gone-visitor-real.test.js": "27e54116"
 	},
 	"fileSections": {
+		"test/runtime-metrics-real.test.js": {
+			"rev": "ee99d897",
+			"ranges": [
+				[
+					82,
+					83,
+					155,
+					156
+				],
+				[
+					86,
+					87,
+					159,
+					160
+				],
+				[
+					109,
+					110,
+					182,
+					187
+				]
+			]
+		},
+		"src/runtime/utils/pressure.js": {
+			"rev": "00b0278b",
+			"ranges": [
+				[
+					91,
+					91,
+					91,
+					102
+				],
+				[
+					97,
+					99,
+					108,
+					116
+				],
+				[
+					227,
+					232,
+					244,
+					250
+				]
+			]
+		},
 		"test/grant-model.test.js": {
 			"rev": "aa827789",
 			"ranges": [

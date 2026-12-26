@@ -88,14 +88,31 @@ export function applyCapacityReason(reason, protection) {
 }
 
 /**
+ * Count a refusal at the gate that made the decision. Siege sheds before
+ * checking any gate, so its refusals contribute only to the reason metric.
+ * @param {{ recordCapacityReject(): void } | null} posture
+ * @param {'siege' | 'over_capacity' | 'cursor_lane' | 'connection_capacity' | 'deferred_overflow'} reason
+ */
+export function recordAdmissionRefusal(posture, reason) {
+	if (reason !== 'siege') posture?.recordCapacityReject();
+	return reason;
+}
+
+/**
  * Graduated protection posture over the 1 Hz pressure signal. Three working
  * levels (`normal | elevated | siege`); an explicit `pin` freezes the level for
  * incident response or testing, otherwise the level resolves from the live
  * signal. It owns no timer: `.tick` is driven by the existing pressure sampler,
  * once per sample.
  *
- * Escalation is fast, relaxation is slow (asymmetric dwell), so the level
- * cannot flap around a threshold.
+ * Escalation is fast, relaxation is slow (asymmetric dwell), damping brief
+ * spikes around a threshold. Capacity rejects raise siege and their absence ends
+ * it, whatever the base pressure says: a signal that stays, such as one
+ * connection with many topics, must not keep a worker with free places shut.
+ * Under a continuing upgrade flood, siege short-circuit refusals do not feed
+ * fresh capacity rejects, so the rolling reject rate decays into an elevated
+ * probe while configured admission ceilings stay enforced, then re-escalates
+ * if the flood persists.
  *
  * The reject accounting is deliberately minimal: a single decayed integer that
  * counts only real admission-capacity rejects (`maxConcurrent`, cursor lane,
@@ -224,11 +241,12 @@ export function createPosture(cfg) {
 			// twice the admit rate per sample. The longer siege dwell - not a
 			// rolling decay tail - is what keeps a single momentary spike from
 			// climbing to siege.
-			const overCapacity = freshRejects >= siegeRejectRate();
-			// Relaxation tracks FRESH activity: once new pressure and new
-			// over-capacity rejects both stop, the quiet dwell begins counting
-			// immediately rather than waiting out the reject-rate decay tail.
-			const calm = !active && freshRejects === 0;
+			const siegeThreshold = siegeRejectRate();
+			const overCapacity = freshRejects >= siegeThreshold;
+			// While siege is shedding upgrades, wait only for the real gate's
+			// rolling rate to fall below its entry threshold. Elevated also
+			// needs base pressure to clear before returning to normal.
+			const calm = level === 'siege' ? rejectedPerSecond < siegeThreshold : !active && freshRejects === 0;
 
 			activeRun = active ? activeRun + 1 : 0;
 			overCapRun = overCapacity ? overCapRun + 1 : 0;

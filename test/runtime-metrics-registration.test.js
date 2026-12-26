@@ -498,10 +498,16 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			expect(badOrigin.state.status).toBe('403 Forbidden');
 			expect(sharedRegistry.get('upgrade_rejected_total', { reason: 'bad_origin' })).toBe(2);
 
-			// 4. Rate limit (429 ip_rate_limit): upgradeRateLimit=2 on same IP 198.51.100.2.
-			const rate2 = makeDirectUpgrade({ origin: 'http://evil.test', ip: '198.51.100.2' });
-			await handlerMod.realtime.handleUpgrade(rate2.req, rate2.socket, Buffer.alloc(0));
-			expect(rate2.state.status).toBe('403 Forbidden');
+			// 4. Rate limit (429 ip_rate_limit): upgradeRateLimit=2 on same IP 198.51.100.2,
+			// where the refused origin above did not count. Two accepted upgrades spend
+			// it, given up by their client so that neither keeps a place.
+			for (let i = 0; i < 2; i++) {
+				const accepted = makeDirectUpgrade({ origin: 'http://allowed.test', ip: '198.51.100.2' });
+				const handled = handlerMod.realtime.handleUpgrade(accepted.req, accepted.socket, Buffer.alloc(0));
+				accepted.socket.destroy();
+				await handled;
+				expect(accepted.state.status).toBe(null);
+			}
 			const rate3 = makeDirectUpgrade({ origin: 'http://allowed.test', ip: '198.51.100.2' });
 			await handlerMod.realtime.handleUpgrade(rate3.req, rate3.socket, Buffer.alloc(0));
 			expect(rate3.state.status).toBe('429 Too Many Requests');
@@ -560,12 +566,12 @@ describeUWS('built production handler runtime setMetrics (in-process, zero dupli
 			expect(report.evalCount).toBe(1);
 			expect(report.sameInstance).toBe(true);
 			expect(report.series['app_runtime_probe_total']).toBe(1);
-			expect(report.series['upgrade_rejected_total{reason="bad_origin"}']).toBe(3);
+			expect(report.series['upgrade_rejected_total{reason="bad_origin"}']).toBe(2);
 			expect(report.series['upgrade_rejected_total{reason="ip_rate_limit"}']).toBe(1);
 			expect(report.series['upgrade_rejected_total{reason="over_capacity"}']).toBe(1);
 			expect(report.series['upgrade_rejected_total{reason="connection_capacity"}']).toBe(1);
 			expect(report.series['upgrade_rejected_total{reason="deferred_overflow"}']).toBe(1);
-			expect(report.snapshotText).toContain('upgrade_rejected_total{reason="bad_origin"} 3');
+			expect(report.snapshotText).toContain('upgrade_rejected_total{reason="bad_origin"} 2');
 			expect(report.snapshotText).toContain('upgrade_rejected_total{reason="ip_rate_limit"} 1');
 			expect(report.snapshotText).toContain('upgrade_rejected_total{reason="connection_capacity"} 1');
 			expect(report.snapshotText).toContain('upgrade_rejected_total{reason="over_capacity"} 1');
