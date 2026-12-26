@@ -503,10 +503,13 @@ with 1025 named maps can fail to load with `ROOT_TYPES_LIMIT_EXCEEDED`
 even if it fits the byte budget. For example, set `maxRootTypes: 2048`
 on `createCrdtAuthority` before loading a document with 1500 roots.
 
-Client updates also default to at most 4096 structs and 256 concurrent
-inserts at one position. If `admitUpdate()` returns `UPDATE_TOO_COMPLEX`,
-split large edits or adjust `maxUpdateStructs` and `maxSamePositionInserts`.
-See [CRDT byte budgets](./docs/plugins.md#crdt-byte-budgets).
+An applied update can carry other bytes than the sender's. Send the `bytes`
+of the result to everybody, and to the sender as well when they differ.
+`admitUpdate()` can also return `UPDATE_TOO_COMPLEX`, for example for more
+than 1024 new subdocuments, and `acquire()` can reject with it for a document
+that takes too long to build. The
+[byte budgets](./docs/plugins.md#byte-budgets-and-atomic-admission) name each
+limit and its option.
 
 For a client channel, set `reconcileIntervalMs` to a finite number from
 0 to 2147483647. Zero disables the periodic check. Omit the option for

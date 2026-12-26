@@ -607,13 +607,74 @@ before the binding is ready or when the binary send is declined. The
 optional `canSendBinaryUpdate(byteLength)` can also select that path.
 See section 6.5 of the [wire protocol](../PROTOCOL.md).
 
-## CRDT sync answers
+## CRDT documents (replicas, sync, persistence)
+
+The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported). Only [`applySyncAnswer`](#sync-answers-for-a-document-of-your-own) takes a Yjs document. To everything else on the public surface documents are opaque bytes.
+
+```js fragment
+// Server: the per-topic authoritative replica set + the persistence schedule.
+import {
+  createCrdtAuthority,
+  normalizeCrdtAccess,
+} from "svelte-adapter-ws/plugins/crdt/replica";
+import {
+  connectionAcceptsCrdtV2,
+  createCrdtWireCodec,
+  CRDT_TOPIC_PREFIX,
+} from "svelte-adapter-ws/plugins/crdt";
+
+const authority = createCrdtAuthority({
+  persist: {
+    load: (topic, { signal }) => db.loadSnapshot(topic, { signal }), // once per cold topic; concurrent joins coalesce
+    store: (topic, bytes, { signal, deadline, attempt }) =>
+      // debounced, compacted, flushed on empty
+      db.saveSnapshot(topic, bytes, {
+        signal,
+        timeout: deadline && deadline - Date.now(),
+      }),
+  },
+});
+const codec = createCrdtWireCodec();
+
+// A joiner syncs: reference the replica, answer with exactly what it lacks.
+await authority.acquire(topic);
+const reply = {
+  // diff: the missing structs (full state for a new client), format: how to read them,
+  // pieces: only for a document that takes long to build from one update
+  ...authority.answerSync(topic, clientStateVector, connectionAcceptsCrdtV2(ws)),
+  sv: authority.stateVector(topic), // so the client can upload what the SERVER lacks
+  maxUpdateBytes: 262_144, // the limit of the authority: a larger upload comes in parts
+};
+
+// Merge a new edit; duplicate or already-held state returns null.
+const bytes = authority.applyUpdate(topic, updateBytes);
+if (bytes)
+  platform.publishWire(
+    CRDT_TOPIC_PREFIX + topic,
+    "crdt",
+    { op: "update", bytes: Array.from(bytes) },
+    codec,
+    { excludeWs: sender },
+  );
+
+// The last leaver: the final store runs before the replica unloads.
+authority.release(topic);
+
+// Graceful shutdown: flush, then act on what did NOT land. destroy() discards.
+// In the `dispose` hook of hooks.ws, when the last visitors have left.
+const flushed = await authority.persistNow(); // bounded by flushTimeout (default 10s)
+if (!flushed.ok)
+  console.error("crdt documents not persisted", flushed.dirty, flushed.failed);
+authority.destroy();
+```
+
+`ok` is exactly `flushed.dirty.length === 0`, so an authority configured with no `persist.store` hook reports `ok: false` for any topic holding edits - it has nothing to make them durable with, and the snippet above logs on shutdown for an in-memory-only setup.
 
 `answerSync` sends the whole document in the Yjs v2 update format, `format: 2`, when the client reads it and it is shorter. That is what a first load gets, and an answer that takes back rejected edits. In our measurements a rich text of 300 paragraphs with 5,000 edits went from 659 to 405 KB, sent as base64 in JSON, a board of 200 cards after 5,000 moves from 81 to 62 KB, and a list of 1,000 objects stayed at 105 KB. Every other answer is v1, `format: 1`: a document in which edits wait for others, or with a value in an embed or a format that v2 would change (a key `__proto__`, half of a surrogate pair), and all that an open document still lacks. Live edits and uploads are v1 as well, because one typed character takes 38 bytes instead of 31 on the wire in v2. `authority.diff(topic, stateVector)` always gives v1. Send `format` and `sv` along with `diff`: the channel refuses bytes that do not fit `format`, stays `degraded` and asks again.
 
 Yjs can take seconds to build a large document from one update when many people wrote at the same places. For such a document `answerSync` adds `pieces` to a first load in v1, and the channel builds the document from several updates, in an order that takes a fraction of the time. Send `pieces` along as well. A client that does not know the field ends with the same document.
 
-## Sync answers for a document of your own
+### Sync answers for a document of your own
 
 An application that keeps its own `Y.Doc` instead of a channel, in the browser or on the server, brings the answer into it with `applySyncAnswer`:
 
@@ -627,66 +688,58 @@ applySyncAnswer(doc, reply, "server"); // like Y.applyUpdate, the last argument 
 
 It reads `diff` in the `format` of the answer and builds the document from `pieces` where the answer has them, all in one transaction. The bytes can be a `Uint8Array` or the array of numbers that JSON makes of them. An answer without `diff` changes nothing. To copy a document on the server, for a check of your own for example, ask for it without a state vector: `applySyncAnswer(doc, authority.answerSync(topic, null, false))`. The document has to come from the yjs that the adapter uses, so the function throws when two versions of yjs are installed and `doc` is from the other one.
 
-## CRDT uploads after a sync
+### The client channel
+
+```js fragment
+// Client: the channel owns the local replica and the recovery loop.
+import { createCrdtChannel } from "svelte-adapter-ws/plugins/crdt/channel";
+
+const channel = createCrdtChannel({ transport: { sendUpdate, sync, close } });
+const cards = channel.map("cards");
+cards.onChange((keys) => render(keys));
+cards.set("c1", { title: "hello" }); // optimistic until the first sync
+```
+
+Edits before the first sync or while disconnected appear locally right away.
+A writable sync uploads them. If the server grants read-only access, the
+channel keeps the local view until it receives a complete server snapshot,
+then corrects the existing facets and calls their `onChange` handlers before
+reporting `synced`. That also happens when write access returns in the
+meantime: the rejected edits are never sent, and `readOnly` stays true until
+they are gone. An edit of a nested type while the document is read-only is
+taken back in the same way. Read nested types from the facet again once
+`synced` is reported, the ones from before no longer belong to the document.
+Disable editing while `channel.readOnly` is true.
 
 What a client uploads after a sync can be larger than one update may be, for example after an hour without a connection. Name the limits of your server in the sync reply: `maxUpdateBytes` and `maxDocumentBytes` of the authority and `maxFrameBytes`, the `platform.maxPayloadLength`. The channel then sends such an upload in parts. After each part it calls `sync` again, and the `sv` of the reply decides what comes next. So answer a sync after the updates that came before it on the connection; a part that is missing in the reply goes up again a second later, then after 2, 4 and up to 30 seconds, and at once after a reconnect. The channel does not give up. A part consists of whole transactions, which means that the server, a check of yours and other people only see states that the user had. Edits made meanwhile wait and go along. Until the last part is sent `synced` is false, or `degraded` is true if the channel was in sync before. A server that has lost the document gets it back in parts too. Those are cut from the document and not along transactions, so a check of yours can see a state there that nobody had. A part is measured in bytes only: an authority with `maxUpdateStructs` can still refuse one that holds many small edits.
 
 One transaction that is larger than an update, such as a large paste, is cut between its items, and a text or a row of values between two characters or values. So `maxUpdateBytes` limits a message, not an edit. To keep a paste small, check it before the edit, and limit the document with `maxDocumentBytes`. Others see such a transaction arrive in steps. What it deletes goes last: while a large text is replaced, they see the new text grow beside the old one, and if the upload stops halfway, the old one is still there. Only a value under the same key goes when the new one arrives, which for a nested type is before its content. When others edit the same rich text meanwhile, a few characters next to a cut can keep a format too many. The channel does not cut a transaction that `maxDocumentBytes` has no room for, with the old content beside the new, or one with a value that is too large by itself. After everything before it has arrived it hands that one to `sendUpdate` as it is, for your refusal. Without limits in the reply all goes up as one update.
 
-## Read-only CRDT mounts
+A transport may also supply `ingress`, the bind target of a `crdt.update:1` binary ingress binding, and `canSendBinaryUpdate(byteLength)`: the channel then sends each update the predicate allows as raw bytes over that binding and uses `sendUpdate` while the binding is not live or the predicate refuses. The server side decodes it with `decodeCrdtIngressUpdate` from `svelte-adapter-ws/plugins/crdt`; the decoded `bytes` is a view of the received frame, so copy it before keeping it past the ingress `route` call.
 
-A server that withdraws write access may have rejected offline edits.
-If a delta cannot settle those edits, the channel requests a complete
-snapshot with the empty Yjs state vector (`[0]`). On a valid reply the
-mounted document shows the server's state again. Existing facets and
-observers stay connected. A missing or invalid correction leaves the
-mount unsynced and the channel retries. Edits through nested handles
-while read-only stay local and are discarded before a new grant takes
-effect. Check `readOnly` before editing.
+### CRDT binary client sink
 
-## CRDT byte budgets
+Importing this browser entry advertises `crdt.protocol:1` before the first
+hello and installs the binary sink. Register a handler to route each decoded
+opaque update to the correct mounted replica; retain the returned unsubscribe
+function for component teardown.
 
-`createCrdtAuthority()` bounds each topic's retained and pending state with
-`maxDocumentBytes` (1 MiB by default). Client updates are bounded by
-`maxUpdateBytes` (the smaller of 256 KiB and the document limit). Cluster
-updates default to the document limit and can set `maxClusterUpdateBytes`.
-`admitUpdate()` reports refusals without changing the document. Loading a
-persisted document over the limit rejects with `CrdtAuthorityError`. Set the
-limits for your largest persisted documents before upgrading.
+```js fragment
+import { onCrdtFrame } from "svelte-adapter-ws/plugins/crdt/client";
 
-`maxRootTypes` separately limits the number of named top-level types in a
-document to 1024 by default. Pending updates count toward that limit.
-Both `acquire()` and `admitUpdate()` can report `ROOT_TYPES_LIMIT_EXCEEDED`.
-Within the frame limits, an update that repeats only integrated inserts and
-has no delete set returns `DUPLICATE`. If it includes new edits or a delete
-set, the replica checks every root it names before applying it.
-See [migration guidance](../MIGRATION.md#check-crdt-limits-before-loading-stored-documents)
-for the root and client update limits.
+const off = onCrdtFrame(({ topic, op, bytes }) => {
+  replicas.get(topic)?.apply(op, bytes);
+});
 
-Before it applies an update, the authority checks that the anchors of each
-item are in order. The check walks the list between the two anchors. One
-walk may take 64 steps per `maxSamePositionInserts`, 16,384 by default, and
-all walks of one update together four times that. The search for concurrent
-inserts has its own budget of 64 steps per `maxSamePositionInserts`. A client
-update that needs more is refused with `UPDATE_TOO_COMPLEX`. The length of
-the document does not matter to the check.
+// on component teardown
+off();
+```
 
-An authority remembers an update only after proving it redundant. Only
-identical bytes from the same source (client or cluster) for the same
-loaded document can reuse that result. Each document keeps one repeat of
-up to 256 bytes. Larger repeats share eight slots across the authority,
-with a limit of 256 KiB each and 1 MiB in total. The least recently used
-entries leave first. Unloading a document releases its entries. Raising the
-update limit does not raise these memory bounds.
+A collaborative `text` facet additionally exposes **position anchors that survive concurrent edits** - the primitive a selection or cursor highlight needs so it stays on the same characters as other users type around it. `text.anchorRange(start, end)` encodes a `[start, end)` range as opaque bytes; `text.resolveRange(bytes)` maps them back to current `{ start, end }` offsets on any converged replica, after arbitrary concurrent inserts and deletes. The start binds right and the end binds left, so an insert exactly at either edge stays outside the range while one strictly inside extends it. The two offsets may come in either order, such as the anchor and focus of a browser selection. Two equal offsets are a caret: it stays a caret, in front of text that others insert there. Deleting the anchored text collapses the range to a caret at the deletion point, and a malformed or unresolvable blob returns `null`. `anchorRange` is a read (no write access). The bytes are opaque - no CRDT-library type crosses the API - so they ride a presence roster or any side channel; this is what `svelte-realtime`'s `live.multiplayer({ selections: 'crdt' })` is built on.
 
-Check `features.documentBudget` on the replica module when detecting support.
-`authority.documentBytes(topic)` reports retained and pending bytes for a loaded
-topic and returns `null` for an unloaded topic. An edit that arrives before
-its predecessors is checked against the parent references already present.
-The replica counts pending bytes separately so unrelated edits can proceed
-without re-encoding the integrated history.
+The properties that make it correct: the merge is commutative and idempotent, so apply order never matters and replaying overlap is a no-op - which collapses every recovery path (reconnect, offline, a frame lost to backpressure) into the same two-way exchange: the client sends its state vector, applies the server's diff, and uploads `encodeStateAsUpdate(localDoc, serverVector)`. The local replica IS the offline queue; there is no frame bookkeeping to lose. A dependency gap after any apply (the fingerprint of a lost frame, whatever dropped it) schedules a debounced resync through the same exchange - and because that detector needs a causally-later update to expose the gap, the healthy channel also runs the exchange on a low-frequency background cadence (`reconcileIntervalMs`, default 30s, `0` disables; finite values above 2147483647 ms are capped at that timer limit), so a lost frame with no successor - the last edit before everyone goes idle - converges within one cadence tick instead of standing until the next reconnect. If the server lacks the missing edit as well, its answer leaves the gap open. The channel then asks again at that cadence only and writes one `client.crdt.gap` warning with the topic to the browser console; an update that fills the gap still heals it at once. If that update is lost on the way to a tab, later edits of the same client make the tab ask again at once, unless they only continue edits that already wait there; then it heals at that cadence. An in-sync exchange uploads nothing and gets an answer without a diff: 234 bytes both ways for a rich text after 5,000 edits. A state vector does not cover deletions, so the channel names them with one more entry once they take more than 32 bytes: a client id made of their hash, with clock 0. Pass the vector on as it is, and send a `diff` of no bytes as such. A server that answers with plain Yjs sends all deletions with each answer. The server re-runs the document guard on each exchange (that is also how a mid-session permission change reaches a connected client), so a guard that queries a database sees roughly one call per mounted client per cadence. Persistence is never on the message path: the authority captures a consistent full-state snapshot and writes it on a debounce/max-wait/compaction schedule, with the final store gating the unload so a dirty replica is never destroyed - and stores for one topic are chained so they can never race each other out of order.
 
-## CRDT documents whose store waits or fails
+The scheduled path is best-effort - a rejected store retries at the max-wait cadence and the operator watches `onError` - but an explicit `persistNow()` is not, because a caller that awaits it is usually about to exit. It resolves (never rejects) to `{ ok, durable, declined, failed, timedOut, dirty }`, so a shutdown path can tell "every store rejected" from "everything is durable" instead of both looking like success, and it is bounded by `flushTimeout` (default 10000 ms; per call `persistNow(topic?, { timeout })`, `Infinity` to wait indefinitely) so one wedged backend cannot hold the process open until the orchestrator kills it. It waits for the edits made before the call. Later ones are listed in `dirty` as long as they are not stored, so a visitor who keeps typing does not hold it up. `ok` is exactly "nothing is left unconfirmed", so `if (result.ok) authority.destroy()` can never discard bytes - and `destroy()` discards pending edits by contract, so check the flush result before calling it. On expiry the unfinished topics are reported in `timedOut` and their `store` call's `AbortSignal` fires; that write is then abandoned - whatever it eventually answers is discarded, the replica goes back to dirty, and a fresh full-state write is scheduled - so a flush that gave up can never leave unwritten bytes looking stored. It is one rescheduled write, not an unbounded retry loop: if that one also never settles, only the next `persistNow()` recovers the topic - editing does not, because the edit's own write queues behind the wedged one - which is why a deployment that can wedge a write wants a periodic flush, such as `setInterval(() => authority.persistNow(), 60_000)`, and why a shutdown path should act on `dirty` rather than flush and exit. Leave an interval longer than the budget (10 seconds by default), and take a budget longer than your slowest write: a write that is not done when the budget ends is given up. A write that a second, longer-budget `persistNow()` is still waiting on is left running, and the `deadline` it was handed is that longer flush's: the shortest budget in the process decides for nobody but itself.
 
 A store that only has to wait, for example for a lease that another instance holds, rejects with an error that has a numeric `retryAfterMs`. Once nobody references the replica, the write is repeated after that time (at least 100 ms, a little later when many documents wait) instead of `debounceMaxWait`. `persistNow()` repeats it within its budget, the last time shortly before the end:
 
@@ -696,6 +749,37 @@ if (!(await lease.acquire(topic)))
 ```
 
 Return `false` only when the data is known to be safe elsewhere, because a replica nobody references is unloaded then. A refused lease does not say that: its holder can have missed the last edit. A replica whose store fails stays loaded and is written once the store works again. Two limits apply to a document that is still not stored a minute after the last reference was released. It no longer keeps a process alive that has nothing else to do, and all such documents of a thread take a 128th of the heap limit (encoded) at most, 32 MiB of 4 GB, because lists of small maps need 25 to 47 times that in memory. A document above half of that raises it to twice its own size. Past that the largest ones are dropped with their unsaved edits, never one that is being written: it goes when that write has failed or was given up. `onError` hears of each, without it the server logs `crdt.edits-dropped` with their number, and a later `persistNow()` does not know them any more. A `store` call that never answers counts as being written, so the limit does not cover it: give the call a timeout of its own. To keep more, raise the heap limit (`node --max-old-space-size`). To accept no edits that may get lost, let `persist.load` reject while the storage is away: no further document opens then.
+
+The hooks receive the context they run in: `store(topic, bytes, { signal, deadline, attempt })` and `load(topic, { signal })`. `attempt` counts consecutive writes of the same unstored state that did not confirm - 1 after a durable write, and 1 however fast the edits arrive against a healthy backend - and `signal` also aborts when the topic is erased with `drop()` or the authority is destroyed. Honouring `signal` is optional; a host that ignores it can see the rescheduled write overlap the one it abandoned, so honour it if you want a topic's writes strictly serialized. `deadline` is the epoch-ms reading at which the LAST flush waiting on that write stops waiting (`null` when nothing bounds it), taken when the write is dispatched; a flush that joins a write already in flight cannot widen the reading the host took, so a host that must keep a write alive for whoever is still waiting bounds on `signal` as well. A call cancelled by `drop()` or `destroy()` does not reach `onError` - tearing down is not a persistence fault - while one cancelled by a flush deadline does, and only the flush-deadline case re-dirties the record and reschedules, since an erase or teardown has no record left.
+
+`normalizeCrdtAccess` is the one definition of the `{read, write, comment}` access record both layers share: a boolean widens to all three rights, a partial record defaults missing rights to false. Granting write access trusts the writer with the whole document, including other writers' edits: any writer can overwrite or delete existing items in the shared document regardless of client ID, and Yjs client IDs are not bound to authenticated principals. Applications that require per-user attribution or integrity must enforce it in their own data model. The `comment` right is carried and cached in the access record, while no built-in comment-only update path exists because the server cannot structurally verify that a client update touches only comment metadata without exposing a write bypass.
+
+### Byte budgets and atomic admission
+
+`createCrdtAuthority` bounds both single updates and total retained document state by default so untrusted peers cannot grow server memory without limit:
+
+- `maxUpdateBytes` (default `Math.min(262_144, maxDocumentBytes)` / up to 256 KiB): hard byte ceiling for a single client update (`source: 'client'`, the default). Oversized `Uint8Array` or `number[]` inputs are refused before copying or decoding.
+- `maxDocumentBytes` (default `1_048_576` / 1 MiB, minimum `2`): hard byte ceiling for total retained document state per topic, measuring canonical encoded state PLUS unintegrated Yjs `pendingStructs` and `pendingDs` buffers. No update takes a document past it, and a client update that would take one within a few hundred bytes of it can be refused as well. What an update deletes is taken off first, so a full document can still be cut down.
+- `maxClusterUpdateBytes` (default `maxDocumentBytes + maxUpdateBytes`): separate single-update byte ceiling for trusted cluster/relay updates passed with `{ source: 'cluster' }`, still subject to `maxDocumentBytes`. If you set it, leave it well above `maxUpdateBytes`: an instance that refuses what another has accepted holds a different document from then on.
+- `maxRootTypes` (default `1_024`, `Infinity` for no limit): root types per document, such as `doc.getText('notes')`. Yjs looks up the name of a root type by walking all of them, for every map key and every other item without neighbours. The authority saves itself that when it encodes a document, but a browser that gets many such items does not. An update past the limit is refused with `ROOT_TYPES_LIMIT_EXCEEDED`, from clients and from the cluster, and `persist.load` rejects a stored document past it. Raise it for an app that keeps one root type per record, or keep the records in one `Y.Map`.
+- `maxSubdocuments` (default `1_024`, `Infinity` for no limit): subdocuments (`new Y.Doc()` as a value) in a document. Yjs keeps about 3 KB in memory for each, however few bytes it sends for it. A client update that would add more is refused with `UPDATE_TOO_COMPLEX`. Updates with `{ source: 'cluster' }` are not, and a stored document with more still opens and takes other edits. Raise it for an app that keeps one subdocument per record.
+- `maxUpdateStructs` (default `Infinity`): items in a single client update. One past the limit is refused with `UPDATE_TOO_COMPLEX`. A large paste or undo has thousands of items, and `maxUpdateBytes` bounds them already.
+- `maxUpdateCopies` (default `268_435_456`, `Infinity` for no limit): array values a browser may copy for a single client update. Numbers, strings and plain objects that one client adds to a `Y.Array` next to each other form one run, and Yjs copies the rest of the run at every place where an update changes it. The authority cuts its own copy of the run in halves first, so tens of thousands of places take it a fraction of a second, and it sends a run that comes with an update in the parts it ends up in. But a browser that has the run already needs about a second for an update at the limit and minutes for the largest one, so an update past the limit is refused with `UPDATE_TOO_COMPLEX`. By default one update can replace 5,000 values scattered over a run of 100,000, every third one of 30,000, or delete every other one of 23,000. Deleting two of every four values of 60,000 is refused: every browser would stand still for four seconds. Replacing or adding many values next to each other is not affected, and neither is an update with up to 16 changes. If your app changes more at once, raise the limit, make the change in several transactions while connected, or store records as `Y.Map`s, which form no runs. Values and deletes that wait for an earlier update count together when they arrive. `{ source: 'cluster' }` and stored documents have no such limit.
+- **Typed admission (`admitUpdate`):** Returns `{ ok: true, applied: true, bytes, code: null, documentBytes }` when applied, `{ ok: true, applied: false, bytes: null, code: 'DUPLICATE', documentBytes }` for idempotent duplicates, or `{ ok: false, applied: false, bytes: null, code, limit?, actual?, documentBytes? }` with `code` in `'UPDATE_TOO_LARGE' | 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE' | 'UNLOADED' | 'DESTROYED'`. `applyUpdate(topic, bytes, options?)` delegates to `admitUpdate` and returns `Uint8Array | null`. `documentBytes` in a result is what the document holds at most, `documentBytes(topic)` reads the exact size (or `null` when unloaded).
+- **Structural admission:** an update is decoded and dry-run against the replica before Yjs applies it, so live subscribers and a replica rebuilt from `diff()` cannot end up with different documents. An editor that reconnects uploads everything its replica holds, including what others sent it, so a struct that does not fit never costs the rest of the update. An item whose neighbours are in different lists goes into the list of its left one. An empty struct takes the place of an item whose parent is not a container. A struct that contradicts the replica, because its client used the same ids twice, is left out, and an update with nothing else in it is a `DUPLICATE`. An embed, a format or an older JSON value nested more than 512 levels deep goes in as deleted, because encoding the document could run out of stack. An array or map value that deep makes an update malformed. A client's update that nests containers more than 512 levels deep is refused with `UPDATE_TOO_COMPLEX`, because Yjs deletes a container with a call for each level in it and runs out of stack after one to two thousand. One that waited for a missing update, or comes from another instance, goes in as an empty struct when it would lie deeper, so that nobody else's update is refused for it. A stored document may hold deeper ones, also when it reaches an instance that has nothing of it yet. An update that deletes more than 512 levels of them at once is refused in the same way; delete such a container from the inside, up to 512 levels at a time. `MALFORMED_UPDATE` means that the framing is malformed or that no item of a client's update lands in the list its editor put it into; the editor should then load the document again. `persist.load` and updates with `{ source: 'cluster' }`, which another instance accepted, are refused with it for malformed framing, or if an item still has no place on which all replicas agree after the authority chose new neighbours for it. No update is known that leads to the second.
+- **Items with anchors out of order:** a Yjs item names its left and right neighbour. `Y.UndoManager` can restore content between two units that were never next to each other, or in reverse order, and Yjs then places the item differently live and from stored state. Such an item keeps its left anchor and gets the right one of the item holding it, or the reverse if it has no left one. Every instance picks the same pair, and what `Y.UndoManager` restores ends up where the editor that sent it shows it.
+- **Map deletes after undo:** an undo can restore several values of one map key as a single item. A map shows the last one, so the others go out as deleted. A later delete can include the preceding deleted values so editors that kept them together can remove the whole item. Broadcast the `bytes` of an applied result, even when they differ from the input. The next stored snapshot includes the resulting state.
+- **Many inserts at one place:** Yjs compares a new item with every item between its anchors. A client update gets 16,384 of these comparisons (64 times `maxSamePositionInserts`, default `256`, `Infinity` for no limit), and as many again for items whose place does not follow from the one their writer put there just before. Past the first 16,384, all items of the update get the neighbours at their place as anchors, so that neither the server nor a connected browser has to compare them again while the document stays open. Whoever opens it from its bytes starts anew, see [documents that take long to build](#documents-that-take-long-to-build). An item whose place is not found even so goes directly next to its own anchor, for example a single entry at a place where others added 17,000. If only parked items an update releases cost that much, the update itself stays as it is. Nothing is refused, and the cost of placing an update's items grows with its size, not with the document. The editor that sent a changed update keeps the anchors it chose. It can then show another order than everybody else, at once if a place was not found and otherwise for what somebody else added there meanwhile and sends later. Sending it the `bytes` does not change that, loading the document again does.
+- **Updates that arrive out of order:** what refers to content the document does not have yet waits. Once an update fills the gap, the structs it releases go out with it, so a viewer who joined in between gets them too. A long row of structs that wait for each other takes Yjs seconds with every character of the client at its end. The authority therefore keeps them away from its own Yjs, and at most 1,024 structs may wait in a document. An update that has to wait past that is refused with `UPDATE_TOO_COMPLEX`, and what it deletes stays. Ask the editor to sync then: its next upload has what was missing. If some of the content in an update fits, that content and the deletes are applied, and the rest is left out until the editor syncs again. Updates with `{ source: 'cluster' }` and stored documents keep more, but past 4,096 `diff()` with a state vector leaves them out until they fit. Without one it returns the whole document, for a store. Send the `bytes` to the sender as well when they are not the ones it sent. Something its update released can have been dropped, and what it adds beside that later would be missing for everybody else. Another client can have parked structs under the ids the sender uses next, and what it types under those is a `DUPLICATE` until its Yjs hears of them and takes a new client id.
+- **Persistence loads and diffs:** `persist.load` snapshots are validated against `maxDocumentBytes` (both raw length and post-load retained+pending size) and structural integrity before loading; rejected loads leave the topic unloaded and reject `acquire()` with `CrdtAuthorityError` (`code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE'`, optional `limit`/`actual`). `diff(topic, stateVector)` bounds and validates `stateVector` and falls back to the canonical full state whenever a differential update would exceed full state or `maxDocumentBytes`. Detect this capability via `features.documentBudget`.
+
+### Documents that take long to build
+
+Yjs builds a document in another order than the one its updates arrived in, and can compare far more items for that than it did for all of them together. The authority counts the comparisons before it opens a stored document, and before it takes a whole document from another instance into an empty replica. When the order of Yjs takes long, it builds the document in pieces, in an order that follows how the document was made. The result is the same document, byte for byte.
+
+- **What is refused:** a document that takes more than 4,194,304 comparisons in both orders. A made-up one close to that opened in 1.3 seconds on a test server, the counting included. `acquire()` then rejects with `UPDATE_TOO_COMPLEX`, and `admitUpdate` returns it for the document of another instance. Whoever asks for a refused document again is answered at once. An open document is never refused for this: updates go into the document in memory, which is not built again.
+- **What to do then:** replace the stored document, or open it with a larger `maxSamePositionInserts`. That raises the limit in proportion, and `Infinity` removes it. A smaller value does not lower it, so a server that is stricter with client updates still opens every document.
+- **In a browser:** a page that opens the document builds it as well. With `pieces` in the first [sync answer](#sync-answers-for-a-document-of-your-own) it takes the same short way as the server. A page that already holds a part of the document builds the rest as one update.
 
 ## Smooth render loops
 
