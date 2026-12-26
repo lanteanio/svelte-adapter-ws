@@ -319,9 +319,8 @@
 		"file": "src/plugins/presence/server.d.ts",
 		"adaptations": [
 			{
-				"lead": "'uWebSockets.js'",
-				"ours": "'../../index.js'",
-				"all": true
+				"lead": "import type { WebSocket } from 'uWebSockets.js';\n",
+				"ours": "import type { WebSocket } from '../../index.js';\n"
 			}
 		]
 	},
@@ -1243,7 +1242,13 @@
 		"file": "src/runtime/utils/parse.js"
 	},
 	{
-		"file": "src/runtime/utils/posture-export.js"
+		"file": "src/runtime/utils/posture-export.js",
+		"adaptations": [
+			{
+				"lead": "\t\tif (reported !== '') console.log('[ws] posture export listening on ' + path);\n",
+				"ours": "\t\tif (reported !== '') console.log('[svelte-adapter-ws/runtime.websocket] posture export listening on ' + path);\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/pressure.js"
@@ -7740,5 +7745,58 @@
 	},
 	{
 		"file": "src/runtime/utils/accept-queue.js"
+	},
+	{
+		"file": "src/runtime/utils/worker-relay.js"
+	},
+	{
+		"file": "test/crdt-last-edit-real.test.js"
+	},
+	{
+		"file": "test/crdt-unsaved-limit.test.js"
+	},
+	{
+		"file": "test/cursor-cluster-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tObject.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_MODE: 'acceptor', CLUSTER_WORKERS: String(workers) });\n",
+				"ours": "\t\tObject.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: String(workers) });\n"
+			},
+			{
+				"lead": "\t\t\texpect(output).toContain('Acceptor listening');\n\t\t\texpect(new Set([...output.matchAll(/Worker thread (\\d+) registered/g)].map((match) => match[1])).size).toBe(workers);\n",
+				"ours": "\t\t\texpect(new Set([...output.matchAll(/Worker thread (\\d+) listening/g)].map((match) => match[1])).size).toBe(workers);\n"
+			}
+		]
+	},
+	{
+		"file": "test/cursor-fallback-teardown.test.js"
+	},
+	{
+		"file": "test/fixture/src/hooks.ws.cursor-cluster.js"
+	},
+	{
+		"file": "test/fixtures/crdt-unsaved-exit.mjs"
+	},
+	{
+		"file": "test/posture-export-path.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\texpect(log.mock.calls.flat()).toEqual([`[ws] posture export listening on ${path}`]);\n",
+				"ours": "\t\t\texpect(log.mock.calls.flat()).toEqual([`[svelte-adapter-ws/runtime.websocket] posture export listening on ${path}`]);\n"
+			}
+		]
+	},
+	{
+		"file": "test/docs-subscribe-hooks.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\texpect(printed.length).toBeGreaterThan(12);\n",
+				"ours": "\t\texpect(printed.length).toBeGreaterThan(3);\n"
+			},
+			{
+				"lead": "\t\t// The migration guide also prints the old rule for `__cursor:` names, which did not protect the topic.\n\t\tif (/startsWith\\('__cursor:'\\)/.test(example.source)) return;\n",
+				"ours": ""
+			}
+		]
 	}
 ]

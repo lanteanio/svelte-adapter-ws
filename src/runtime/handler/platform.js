@@ -75,6 +75,7 @@ import { MAX_SHARED_TOPICS, sharedCohortRefs, sharedJsonCohortRefs, sharedTopicA
 import { seqBound } from './seq-bound.js';
 import { egressGate, resolvePublishTenant, admitPublishEgress, admitTopicEgress, admitTenantEgress, chargePublishEgress, chargeDirectEgress, binaryFrameChargeBytes, envelopeWireBytes, markAdmitted, rememberPreparedBody, preparedBatchBody, admittedByBatch } from './egress-budget.js';
 import { ensureWireId, ensureWireState, wireStatePoisoned, poisonWireState, hasPoisonedWireCap } from './wire-state.js';
+import { receiveRelayed, workerRelay } from '../utils/worker-relay.js';
 import { CODEC_FAILED, createWireWalkJsonCheck, deliverStatelessWireFanout, deliverStatefulWireBatch, encodeContained, encodedVersion, encodeStatelessWirePayload, statefulWireData } from './wire-fanout.js';
 import { registerWireCodec as _registerWireCodec, getWireCodec } from './codec-registry.js';
 import { batchRelay, batchRelayCoalesced, relayBatched, relayWatch } from './relay.js';
@@ -3725,6 +3726,10 @@ export function relayPublish(topic, envelope, compress, seq, capability, event, 
 		if (streamTracking.enabled) {
 			recordOriginStream(originStreams, topic, origin, ord, birth, relayAttach.at, processMonotonicNow, signalRelayStreamReset, generation);
 		}
+		if (workerRelay.receivers.size > 0 && receiveRelayed(topic, null, event, data, envelope, platform)) {
+			if (relayWatch.active) relayWatch.received(topic, envelope);
+			return;
+		}
 		// Codec-aware relay: a set `capability` always travels with its payload
 		// and only for a codec the origin found in its registry; the gate keys on
 		// `capability` alone, not on `data`, because a codec may legitimately
@@ -3857,6 +3862,10 @@ export function relayPublishCoalesced(topic, event, key, json) {
 		const recipients = numSubscribers(topic);
 		if (recipients > 0) {
 			const data = JSON.parse(json);
+			if (workerRelay.receivers.size > 0 && receiveRelayed(topic, key, event, data, null, platform)) {
+				if (relayWatch.active) relayWatch.received(topic, json, event);
+				return;
+			}
 			const settlement = deliveryObserver.ask(topic, event, data, recipients);
 			let reached = false;
 			try {
@@ -3875,5 +3884,9 @@ export function relayPublishCoalesced(topic, event, key, json) {
 	}
 	if (relayWatch.active) relayWatch.received(topic, json, event);
 }
+
+// Taken here, so that an app that wraps the platform for another bus does not
+// change how the workers of one server talk.
+if (parentPort) workerRelay.send = platform.relayCoalesced;
 
 export { hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied, runSubscribeHook, runUserSubscribeGate, WS_COMPRESSION_ON, ALLOW_NON_ASCII_TOPICS };

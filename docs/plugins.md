@@ -661,6 +661,17 @@ its predecessors is checked against the parent references already present.
 The replica counts pending bytes separately so unrelated edits can proceed
 without re-encoding the integrated history.
 
+## CRDT documents whose store waits or fails
+
+A store that only has to wait, for example for a lease that another instance holds, rejects with an error that has a numeric `retryAfterMs`. Once nobody references the replica, the write is repeated after that time (at least 100 ms, a little later when many documents wait) instead of `debounceMaxWait`. `persistNow()` repeats it within its budget, the last time shortly before the end:
+
+```js
+if (!(await lease.acquire(topic)))
+  throw Object.assign(new Error("another instance is saving"), { retryAfterMs: 1000 });
+```
+
+Return `false` only when the data is known to be safe elsewhere, because a replica nobody references is unloaded then. A refused lease does not say that: its holder can have missed the last edit. A replica whose store fails stays loaded and is written once the store works again. Two limits apply to a document that is still not stored a minute after the last reference was released. It no longer keeps a process alive that has nothing else to do, and all such documents of a thread take a 128th of the heap limit (encoded) at most, 32 MiB of 4 GB, because lists of small maps need 25 to 47 times that in memory. A document above half of that raises it to twice its own size. Past that the largest ones are dropped with their unsaved edits, never one that is being written: it goes when that write has failed or was given up. `onError` hears of each, without it the server logs `crdt.edits-dropped` with their number, and a later `persistNow()` does not know them any more. A `store` call that never answers counts as being written, so the limit does not cover it: give the call a timeout of its own. To keep more, raise the heap limit (`node --max-old-space-size`). To accept no edits that may get lost, let `persist.load` reject while the storage is away: no further document opens then.
+
 ## Smooth render loops
 
 By default, `createSmoothChannel` schedules frames when you attach `onFrame`.

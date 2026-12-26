@@ -256,7 +256,9 @@ to every connected consumer as newline-delimited JSON
 (`{"v":1,"posture":"elevated","reason":"PSI","value":0.83,"psi":{...},"cpuThrottle":{...}}`):
 once on connect, once per transition, and once per 1 Hz sample, so a consumer
 that stops receiving lines knows the adapter is gone. Local-only and
-payload-free.
+payload-free. Nothing at the path is deleted except a socket that no process
+serves any more. While another process listens there, a new one waits and takes
+the path over when it stops.
 
 `websocket.consistencyAuditIntervalMs` (default `5000`) runs the shared
 invariant predicates against a bounded, structure-only snapshot of live

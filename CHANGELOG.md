@@ -318,6 +318,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `persist.store` of `createCrdtAuthority` can reject with `retryAfterMs` when it
+  only has to wait, for example for a lease. The last edit of a visitor who left is
+  then written after that time instead of 10 seconds, and `persistNow()` waits for it,
+  so a server that stops does not lose it. See
+  [the CRDT docs](./docs/plugins.md#crdt-documents-whose-store-waits-or-fails).
 - An installed diagnostics sink also receives the start, ready, worker, certificate
   and shutdown messages, for example `runtime.ready` and `runtime.shutdown.started`.
   Without a sink they are printed as before.
@@ -726,6 +731,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `postureExport` no longer deletes a file or link that is already at its path. Only a
+  socket that no process serves any more is replaced. When another server listens there,
+  the new one leaves it alone and takes the path over once that server stops.
+- The client no longer reconnects without a pause when `maxReconnectInterval` or the delay
+  a draining server asked for is above 24.8 days, the longest a browser timer can wait. It
+  now waits that long.
+- The canvas fallback of the cursor plugin no longer fills the cursor list again when the
+  `viewport` getter took the canvas down, and a cursor worker sends its first viewport at
+  once.
+- With no reconnect attempt left, `failure` keeps the reason of a server that has just
+  closed the connection, for example code 4401. When the network or the tab came back
+  before the close event, it said `EXHAUSTED` without a code.
+- `decodeBinary` of a smooth channel with cells is no longer called for the last entity of a
+  frame that has bytes left over. Such a frame was already dropped afterwards.
+- CRDT documents whose store keeps failing no longer fill the memory. A minute after the
+  last visitor left they take [a 128th of the heap limit](./docs/plugins.md#crdt-documents-whose-store-waits-or-fails)
+  at most, past that the largest are dropped and reported. They also no longer keep a
+  process alive that has nothing else to do. A store that never answers needs a timeout
+  of its own.
+- A CRDT document that is edited while its store hangs no longer queues a full copy for
+  each save, about 1 GB an hour for a document of 0.9 MB. Only the newest state waits.
+- `persistNow()` of `createCrdtAuthority` lists a topic in `dirty` while a newer write of
+  it is under way. It answered `ok: true` without the newest edits.
+- With `CLUSTER_WORKERS`, cursor moves reach the viewers on every worker also when
+  somebody reports a visible part, or with `backpressure`. They used to reach only
+  those on the mover's own worker, and everybody else kept the old position.
+- Somebody who opens a page no longer sees a cursor jump back for a moment. The
+  first positions could be newer than the ones the server sent next.
 - A download over HTTPS is no longer cut off when one large chunk of it takes the
   client more than a minute, as long as the client keeps reading.
 - `ws.close()` runs the `close` hook before it returns, as `ws.end()` does. The
