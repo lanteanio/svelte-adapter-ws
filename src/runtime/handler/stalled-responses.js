@@ -70,19 +70,30 @@ export function closeStalledResponses(server, websocket = false) {
 	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', watchForStall);
 	// Node takes a connection for idle once the last answer was handed over, also
 	// while its rest still waits for a slow visitor, and server.close() ends the idle
-	// ones. Such an answer counts as unfinished until it is out.
+	// ones. Such an answer counts as unfinished until it is out. Since Node 26 a
+	// connection counts as idle before its first request too. The stop waits for that
+	// request, so the connection stays open here.
 	server.closeIdleConnections = function closeIdleConnections() {
 		/** @type {any[]} */
 		const unsent = [];
-		for (const socket of open.keys()) {
-			const answer = /** @type {any} */ (socket)._httpMessage;
+		/** @type {any[]} */
+		const unused = [];
+		for (const /** @type {any} */ socket of open.keys()) {
+			const answer = socket._httpMessage;
+			if (answer === undefined) {
+				socket._httpMessage = { finished: false };
+				unused.push(socket);
+			}
 			if (socket.writableLength > 0 && answer?.finished) {
 				answer.finished = false;
 				unsent.push(answer);
 			}
 		}
 		try { Object.getPrototypeOf(server).closeIdleConnections?.call(server); }
-		finally { for (const answer of unsent) answer.finished = true; }
+		finally {
+			for (const answer of unsent) answer.finished = true;
+			for (const socket of unused) socket._httpMessage = undefined;
+		}
 	};
 	if (websocket) {
 		// A WebSocket has its own limits.
