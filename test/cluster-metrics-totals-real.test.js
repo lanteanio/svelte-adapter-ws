@@ -30,13 +30,13 @@ function totals(text) {
 	async function boot(workers) {
 		const port = await freePort();
 		let output = '';
-		const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: String(workers), CLUSTER_MODE: 'acceptor', NODE_ENV: 'production' };
+		const env = { ...process.env, HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: String(workers), NODE_ENV: 'production' };
 		// A fatal assertion only throws under a test runner.
 		delete env.VITEST;
 		child = spawn(process.execPath, [path.join(variantOut('clustermetrics'), 'index.js')], { cwd: fixtureDir, env });
 		for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { output += chunk; });
-		const registered = () => (output.match(/Worker thread \d+ registered/g) ?? []).length;
-		await vi.waitUntil(() => registered() >= workers && output.includes('Acceptor listening'), { timeout: 30_000 });
+		const registered = () => (output.match(/Worker thread \d+ listening/g) ?? []).length;
+		await vi.waitUntil(() => registered() >= workers, { timeout: 30_000 });
 		/** One connection for every worker. */
 		const peers = new Map();
 		while (peers.size < workers) {

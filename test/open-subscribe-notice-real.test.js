@@ -76,7 +76,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		expect(single.open[0]).toContain('websocket.authorizeWireSubscribe to "strict"');
 		expect(single.unbounded).toHaveLength(1);
 		expect(single.unbounded[0]).toContain('websocket.upgradeAdmission.maxConnections');
-		const cluster = await run('resumeopen', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' });
+		const cluster = await run('resumeopen', { CLUSTER_WORKERS: '3' });
 		expect(cluster.open).toHaveLength(1);
 		expect(cluster.unbounded).toHaveLength(1);
 	}, 400000);
@@ -97,7 +97,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		}, 400000);
 
 	it('names the choices once when several workers refuse a client', async () => {
-		const { refused } = await run('upgradegrant', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' }, Array(6).fill(BATCH));
+		const { refused } = await run('upgradegrant', { CLUSTER_WORKERS: '3' }, Array(6).fill(BATCH));
 		expect(refused).toHaveLength(1);
 		for (const choice of ['platform.subscribe(ws, topic)', 'in subscribe', 'set websocket.authorizeWireSubscribe to false']) {
 			expect(refused[0]).toContain(choice);
@@ -105,7 +105,7 @@ describe.skipIf(!hasUWS)('the open-subscription notice of a built app', () => {
 		expect(refused[0]).not.toContain('user:2');
 	}, 400000);
 
-	it.each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' }]])('says once in %s why a page that only watches stays empty', async (_name, env) => {
+	it.each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2' }]])('says once in %s why a page that only watches stays empty', async (_name, env) => {
 		const { unheld } = await run('observermembership', env, [], 4);
 		expect(unheld).toHaveLength(1);
 		for (const way of ['on(topic)', 'platform.subscribe(ws, topic)']) expect(unheld[0]).toContain(way);

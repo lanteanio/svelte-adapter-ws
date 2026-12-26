@@ -9,6 +9,13 @@ export async function GET({ url }) {
 	if (shape === 'stats') return Response.json({ cancelled, finished, renders });
 	renders++;
 	if (url.searchParams.has('defer')) await new Promise(resolve => setTimeout(resolve, 30));
+	if (shape === 'declared-prefix') {
+		return new Response(new ReadableStream({ start(controller) {
+			controller.enqueue(bytes);
+			controller.enqueue(bytes);
+			controller.close();
+		} }), { headers: { 'content-type': 'application/octet-stream', 'content-length': String(bytes.byteLength) } });
+	}
 	if (shape === 'ready') {
 		// `count` chunks of `size` bytes, each there when it is read; then the
 		// end, a refused value (`end=bad`) or nothing more (`end=open`).

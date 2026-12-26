@@ -48,8 +48,7 @@ describeReal('generation metadata through the actual cluster primary', () => {
 		const port = await freePort();
 		const env = { ...process.env };
 		for (const key of EVAL_TIME_ENV) delete env[key];
-		Object.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: '2',
-			CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: String(ringKB), RESTART_ON_STATE_DIVERGENCE: '0', SHUTDOWN_TIMEOUT: '2' });
+		Object.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: '2', CLUSTER_RELAY_RING_KB: String(ringKB), RESTART_ON_STATE_DIVERGENCE: '0', SHUTDOWN_TIMEOUT: '2' });
 		output = '';
 		didExit = false;
 		child = spawn(process.execPath, [builtEntry], { cwd: fixtureDir, stdio: ['ignore', 'pipe', 'pipe'], env, windowsHide: true });
@@ -60,13 +59,13 @@ describeReal('generation metadata through the actual cluster primary', () => {
 		await deadline(new Promise((resolve, reject) => {
 			const scan = chunk => {
 				output = (output + chunk.toString()).slice(-1024 * 1024);
-				const workers = new Set([...output.matchAll(/Worker thread (\d+) registered/g)].map(match => match[1]));
-				if (output.includes('Acceptor listening') && workers.size === 2) resolve();
+				const workers = new Set([...output.matchAll(/Worker thread (\d+) listening/g)].map(match => match[1]));
+				if (workers.size === 2) resolve();
 			};
 			child.stdout.on('data', scan);
 			child.stderr.on('data', scan);
 			exited.then(result => reject(new Error('Cluster exited during startup: ' + JSON.stringify(result) + '\n' + output)));
-		}), 20000, 'Two-worker acceptor did not become ready\n' + output);
+		}), 20000, 'The two workers did not become ready\n' + output);
 		return port;
 	}
 

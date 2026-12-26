@@ -2283,7 +2283,7 @@
 			},
 			{
 				"lead": "\t},\n\tclosesubscriptions: {\n",
-				"ours": "\t},\n\tsetupfailure: {\n\t\tout: 'build-setup-failure',\n\t\thandler: './src/hooks.ws.setup-failure.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 1 } }\n\t},\n\trecoverref: {\n\t\tout: 'build-recover-ref',\n\t\thandler: './src/hooks.ws.recover-ref.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tdisconnectrecovery: {\n\t\tout: 'build-disconnect-recovery',\n\t\thandler: './src/hooks.ws.disconnect-recovery.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tsubscriptionstate: {\n\t\tout: 'build-subscription-state',\n\t\thandler: './src/hooks.ws.subscription-state.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\treusedata: {\n\t\tout: 'build-reuse-data',\n\t\thandler: './src/hooks.ws.reuse-data.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tclosesubscriptions: {\n"
+				"ours": "\t},\n\tsetupfailure: {\n\t\tout: 'build-setup-failure',\n\t\thandler: './src/hooks.ws.setup-failure.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, upgradeAdmission: { maxConnections: 2 } }\n\t},\n\trecoverref: {\n\t\tout: 'build-recover-ref',\n\t\thandler: './src/hooks.ws.recover-ref.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tdisconnectrecovery: {\n\t\tout: 'build-disconnect-recovery',\n\t\thandler: './src/hooks.ws.disconnect-recovery.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tsubscriptionstate: {\n\t\tout: 'build-subscription-state',\n\t\thandler: './src/hooks.ws.subscription-state.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\treusedata: {\n\t\tout: 'build-reuse-data',\n\t\thandler: './src/hooks.ws.reuse-data.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tclosesubscriptions: {\n"
 			},
 			{
 				"lead": "\tsubscriptionrelease: {\n\t\tout: 'build-subscription-release',\n\t\thandler: './src/hooks.ws.subscription-release.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n",
@@ -2625,18 +2625,6 @@
 			{
 				"lead": "//     route with a non-ASCII name redirected with raw UTF-8 bytes in the header;\n",
 				"ours": "//     route with a non-ASCII name redirected with a raw Latin-1 byte in the\n//     header, or threw;\n"
-			},
-			{
-				"lead": "const HAS_ZSTD = typeof zlib.zstdCompressSync === 'function';\n",
-				"ours": ""
-			},
-			{
-				"lead": "\t\tif (HAS_ZSTD) {\n\t\t\tconst zstd = await exchange(port, request('GET', '/compressible', { 'Accept-Encoding': 'gzip, zstd' }));\n\t\t\texpect(zstd.headers['content-encoding']).toBe('zstd');\n\t\t\texpect(zlib.zstdDecompressSync(zstd.body).equals(identity.body)).toBe(true);\n\t\t}\n",
-				"ours": ""
-			},
-			{
-				"lead": "\tit.runIf(HAS_ZSTD)('serves precompressed .zst static assets with distinct ETags and 304 revalidation', async () => {\n\t\tconst identity = await exchange(port, request('GET', '/big-asset.txt'));\n\t\texpect(identity.status).toBe(200);\n\t\texpect(identity.headers['content-encoding']).toBeUndefined();\n\n\t\tconst browser = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'gzip, deflate, br, zstd' }));\n\t\texpect(browser.headers['content-encoding']).toBe('br');\n\n\t\tconst zstdRes = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'gzip, br;q=0.9, zstd' }));\n\t\texpect(zstdRes.status).toBe(200);\n\t\texpect(zstdRes.headers['content-encoding']).toBe('zstd');\n\t\texpect(zstdRes.headers['vary']).toBe('Accept-Encoding');\n\t\texpect(zstdRes.body.byteLength).toBeLessThan(identity.body.byteLength);\n\t\texpect(zlib.zstdDecompressSync(zstdRes.body).equals(identity.body)).toBe(true);\n\t\texpect(zstdRes.headers['etag']).toBeTruthy();\n\t\texpect(zstdRes.headers['etag']).not.toBe(identity.headers['etag']);\n\n\t\tconst revalidated = await exchange(port, request('GET', '/big-asset.txt', {\n\t\t\t'Accept-Encoding': 'zstd, gzip',\n\t\t\t'If-None-Match': zstdRes.headers['etag']\n\t\t}));\n\t\texpect(revalidated.status).toBe(304);\n\t\texpect(revalidated.headers['etag']).toBe(zstdRes.headers['etag']);\n\n\t\tconst fallback = await exchange(port, request('GET', '/big-asset.txt', { 'Accept-Encoding': 'zstd;q=0, br, gzip' }));\n\t\texpect(fallback.status).toBe(200);\n\t\texpect(fallback.headers['content-encoding']).toBe('br');\n\t\texpect(fallback.headers['etag']).not.toBe(zstdRes.headers['etag']);\n\t}, 30000);\n\n",
-				"ours": ""
 			}
 		]
 	},
@@ -2929,15 +2917,7 @@
 		"file": "test/request-headers.test.js",
 		"adaptations": [
 			{
-				"lead": "import { describe, it, expect, afterEach, vi } from 'vitest';\nimport { collectRequestHeaders, createRequest, declareSingleValuedProxyHeaders } from '../src/runtime/utils/request-headers.js';\nimport { RequestAbort } from '../src/runtime/utils/request-signal.js';\n",
-				"ours": "import { describe, it, expect, afterEach } from 'vitest';\nimport { collectRequestHeaders, declareSingleValuedProxyHeaders } from '../src/runtime/utils/request-headers.js';\n"
-			},
-			{
 				"lead": "\tit('drops a __Host- cookie that opens a line when its name occurs again', () => {\n\t\texpect(collect([['cookie', '__Host-sid=evil; __Host-sid=real']]).headers.cookie).toBe('__Host-sid=real');\n\t\texpect(collect([['cookie', 'a=1'], ['cookie', '__Host-sid=evil'], ['cookie', 'b=2; __Host-sid=real']]).headers.cookie)\n\t\t\t.toBe('a=1; b=2; __Host-sid=real');\n\t});\n\n",
-				"ours": ""
-			},
-			{
-				"lead": "describe('createRequest', () => {\n\tconst url = 'http://localhost/';\n\n\tit('never lets a padded cookie name become a __Host- name', () => {\n\t\tfor (const pad of ['\\u1680', '\\u2000', '\\u2028', '\\u202f', '\\u3000', '\\ufeff']) {\n\t\t\tfor (const name of [pad + '__Host-sid', '__Host-sid' + pad]) {\n\t\t\t\tconst cookie = createRequest(url, { headers: { cookie: `a=1; ${name}=evil` } }).headers.get('cookie');\n\t\t\t\t// SvelteKit 2 trims names with String.trim(), SvelteKit 3 only space and tab.\n\t\t\t\texpect(cookie.split(';').map((pair) => pair.split('=')[0].trim()), name).not.toContain('__Host-sid');\n\t\t\t}\n\t\t}\n\t});\n\n\tit('keeps the abort of a request whose header value had to be converted', () => {\n\t\tconst abort = new RequestAbort();\n\t\tconst { headers, signal } = createRequest(url, { headers: { 'x-city': '\\u0141\\u00f3d\\u017a' } }, abort);\n\t\tabort.abort();\n\t\texpect([signal.aborted, headers.get('x-city')]).toEqual([true, '\\u00c5\\u0081\\u00c3\\u00b3d\\u00c5\\u00ba']);\n\t});\n\n\tit('looks at no header value unless the constructor refused the request', () => {\n\t\tconst original = Request;\n\t\tconst seen = [];\n\t\tvi.stubGlobal('Request', class extends original { constructor(input, init) { seen.push(init.headers); super(input, init); } });\n\t\ttry {\n\t\t\tconst headers = { cookie: 'a=J\\u00fcrgen', 'x-city': 'K\\u00f6ln' };\n\t\t\texpect(createRequest(url, { headers }).headers.get('x-city')).toBe('K\\u00f6ln');\n\t\t\texpect(seen).toEqual([headers]);\n\t\t\texpect(seen[0]).toBe(headers);\n\t\t\t// A request refused for another reason is not tried twice.\n\t\t\tseen.length = 0;\n\t\t\texpect(() => createRequest(url, { method: 'TRACE', headers })).toThrow('TRACE');\n\t\t\texpect(seen).toHaveLength(1);\n\t\t\t// The collected headers stay as they are.\n\t\t\theaders['x-city'] = '\\u0141\\u00f3d\\u017a';\n\t\t\tcreateRequest(url, { headers });\n\t\t\texpect(headers['x-city']).toBe('\\u0141\\u00f3d\\u017a');\n\t\t} finally { vi.unstubAllGlobals(); }\n\t});\n});\n",
 				"ours": ""
 			}
 		]
@@ -3123,19 +3103,19 @@
 			},
 			{
 				"lead": "\t\tconst resumeBuf = { ws: {}, frames: [], overflow: false };\n\t\tconst bufSet = new Set([resumeBuf]);\n",
-				"ours": "\t\tconst resumeBuf = { frames: [], overflow: false };\n\t\tconst firstBuf = { ws: peerA.socket, frames: [], overflow: false };\n\t\tconst secondBuf = { ws: peerB.socket, frames: [], overflow: false };\n\t\tconst bufSet = new Set([resumeBuf, firstBuf, secondBuf]);\n"
+				"ours": "\t\tconst resumeBuf = { frames: [], overflow: false };\n\t\t// A connection that already receives the topic gets the frames live.\n\t\tconst liveBuf = { ws: peerA.socket, frames: [], overflow: false };\n\t\tconst bufSet = new Set([resumeBuf, liveBuf]);\n"
 			},
 			{
 				"lead": "\t\t\texpect(resumeBuf.frames).toHaveLength(4);\n\t\t\texpect(resumeBuf.frames.map((f) => f.epoch)).toEqual([42, 42, 42, 42]);\n",
-				"ours": "\t\t\texpect(resumeBuf.frames).toHaveLength(4);\n\t\t\texpect(firstBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 3]);\n\t\t\texpect(secondBuf.frames.map(f => JSON.parse(f.envelope).data.step)).toEqual([1, 2, 4]);\n\t\t\texpect(resumeBuf.frames.map((f) => f.epoch)).toEqual([42, 42, 42, 42]);\n"
+				"ours": "\t\t\texpect(resumeBuf.frames).toHaveLength(4);\n\t\t\texpect(liveBuf.frames).toHaveLength(0);\n\t\t\texpect(resumeBuf.frames.map((f) => f.epoch)).toEqual([42, 42, 42, 42]);\n"
 			},
 			{
 				"lead": "\t\tconst resumeBuf = { ws: {}, frames: [], overflow: false };\n",
 				"ours": "\t\tconst resumeBuf = { frames: [], overflow: false };\n"
 			},
 			{
-				"lead": "\t\t\tauthorizeWireSubscribe: false,\n",
-				"ours": ""
+				"lead": "\t\t\t\tupgrade: ({ headers }) => ({ token: headers['x-token'] })\n",
+				"ours": "\t\t\t\tupgrade: ({ headers }) => ({ token: headers['x-token'] }),\n"
 			}
 		]
 	},
@@ -3730,6 +3710,18 @@
 				"ours": ""
 			},
 			{
+				"lead": "\t\t// close frame is waiting for backpressure drain (Vite dev uses `ws`, not uWS).\n",
+				"ours": "\t\t// close frame is waiting for backpressure drain. A production socket here refuses a\n\t\t// subscribe as soon as it closes, so two of those exits are not needed.\n"
+			},
+			{
+				"lead": "\t\t{ fn: 'settlePendingSubscribe', production: 5, testing: 5, dev: 4, shared: 3 },\n",
+				"ours": "\t\t{ fn: 'settlePendingSubscribe', production: 3, testing: 5, dev: 4, shared: 3 },\n"
+			},
+			{
+				"lead": "\t\t{ fn: 'runSubscribeHook', production: 2, testing: 2, dev: 2, shared: 0 },\n",
+				"ours": "\t\t{ fn: 'runSubscribeHook', production: 1, testing: 2, dev: 2, shared: 0 },\n"
+			},
+			{
 				"lead": "\t\t{ ...SURFACES[0], files: [...SURFACES[0].files, 'src/runtime/handler/lifecycle.js', 'src/runtime/handler/subscribe-hooks.js'] },\n",
 				"ours": "\t\t{ ...SURFACES[0], files: [...SURFACES[0].files, 'src/runtime/handler/lifecycle.js'] },\n"
 			}
@@ -4122,10 +4114,22 @@
 		"file": "test/sim-framework-assertions.test.js"
 	},
 	{
-		"file": "src/platform-contract.js"
+		"file": "src/platform-contract.js",
+		"adaptations": [
+			{
+				"lead": " * context fields. This inventory describes the uWS contract, not the\n",
+				"ours": " * context fields. This inventory describes the ws contract, not the\n"
+			}
+		]
 	},
 	{
-		"file": "src/platform-contract.d.ts"
+		"file": "src/platform-contract.d.ts",
+		"adaptations": [
+			{
+				"lead": " * context fields. This inventory describes the uWS contract, not the\n",
+				"ours": " * context fields. This inventory describes the ws contract, not the\n"
+			}
+		]
 	},
 	{
 		"file": "scripts/generate-platform-contract.js",
@@ -4571,8 +4575,16 @@
 				"ours": "\t['src/runtime/handler/realtime.js:<module> -> setIdleHandler:callback',\n"
 			},
 			{
-				"lead": "\t['src/runtime/handler/platform.js:<module> -> createTopicHelperCache:callback',\n\t\t'the helper cache stores the callback; each scoped-topic call is one publish'],\n\t['src/testing.js:createTestServer -> createTopicHelperCache:callback',\n\t\t'the helper cache stores the callback; each scoped-topic call is one publish']\n",
-				"ours": "\t['src/vite.js:uws -> setIdleHandler:callback',\n\t\t'the dev boundary stores one idle handler and invokes it once per drained socket'],\n\t['src/vite.js:wrapWebSocket -> observeWsDrain:callback',\n\t\t'the observer invokes its callback once per pressure episode after the transport empties'],\n\t['src/runtime/handler/realtime.js:acceptUpgrade -> handleUpgrade:callback',\n\t\t'the ws transport callback registers one accepted socket per successful handshake'],\n\t['src/runtime/handler/realtime.js:handleUpgrade -> traceOperation:callback',\n\t\t'the tracer runs the admission callback once, which completes one handshake as its own operation'],\n\t['src/testing.js:createTestServer -> listen:callback',\n\t\t'listen invokes the init hook once after the test server binds'],\n\t['src/runtime/handler/platform.js:platform.topic -> createTopicHelperCache:callback',\n\t\t'the helper cache stores publish; each scoped-topic call is one publish'],\n\t['src/vite.js:platform.topic -> createTopicHelperCache:callback',\n\t\t'the helper cache stores publish; each scoped-topic call is one publish']\n"
+				"lead": "\t\t'the boundary stores its idle handler and runs it once per drained socket, inside its own operation'],\n\t['src/runtime/handler/platform.js:<module> -> createTopicHelperCache:callback',\n",
+				"ours": "\t\t'the boundary stores its idle handler and runs it once per drained socket, inside its own operation'],\n\t['src/runtime/handler/realtime.js:acceptUpgrade -> handleUpgrade:callback',\n\t\t'the ws transport callback registers one accepted socket per successful handshake'],\n\t['src/runtime/handler/realtime.js:handleUpgrade -> traceOperation:callback',\n\t\t'the tracer runs the admission callback once, which completes one handshake as its own operation'],\n\t['src/runtime/handler/platform.js:<module> -> createTopicHelperCache:callback',\n"
+			},
+			{
+				"lead": "\t\t'the helper cache stores the callback; each scoped-topic call is one publish'],\n",
+				"ours": "\t\t'the helper cache stores publish; each scoped-topic call is one publish'],\n"
+			},
+			{
+				"lead": "\t\t'the helper cache stores the callback; each scoped-topic call is one publish']\n",
+				"ours": "\t\t'the helper cache stores publish; each scoped-topic call is one publish']\n"
 			},
 			{
 				"lead": "\t\tfor (const file of ['src/runtime/handler/platform.js', 'src/testing.js', 'src/vite.js', 'src/runtime/handler/lifecycle.js']) {\n",
@@ -4604,8 +4616,56 @@
 		"file": "test/helpers/delivery-scope-audit.js",
 		"adaptations": [
 			{
+				"lead": "// .sendReplaceable, batchDelivery.publish, or a call in the audited files that reaches\n",
+				"ours": "// .sendReplaceable, or a call to a function of the audited files that reaches\n"
+			},
+			{
+				"lead": "\nfunction isGateCall(node, methods) {\n",
+				"ours": "\nfunction children(node) {\n\tconst out = [];\n\tfor (const [key, value] of Object.entries(node)) {\n\t\tif (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;\n\t\tif (Array.isArray(value)) { for (const child of value) if (child && typeof child.type === 'string') out.push(child); }\n\t\telse if (value && typeof value.type === 'string') out.push(value);\n\t}\n\treturn out;\n}\n\nfunction walk(node, visit, ancestors = []) {\n\tif (!node || typeof node.type !== 'string') return;\n\tvisit(node, ancestors);\n\tconst next = [...ancestors, node];\n\tfor (const child of children(node)) walk(child, visit, next);\n}\n\nfunction isGateCall(node, methods) {\n"
+			},
+			{
+				"lead": "\t\tnode.callee.object.type === 'Identifier' && (node.callee.object.name === GATE_NAME ||\n\t\t\t(node.callee.object.name === 'batchDelivery' && node.callee.property.name === 'publish')) &&\n",
+				"ours": "\t\tnode.callee.object.type === 'Identifier' && node.callee.object.name === GATE_NAME &&\n"
+			},
+			{
+				"lead": "\t// All audit passes read the same ASTs. Discover their links once per audit.\n\tconst childNodes = new WeakMap();\n\tfunction children(node) {\n\t\tconst cached = childNodes.get(node);\n\t\tif (cached) return cached;\n\t\tconst out = [];\n\t\tfor (const [key, value] of Object.entries(node)) {\n\t\t\tif (key === 'start' || key === 'end' || key === 'loc' || key === 'range') continue;\n\t\t\tif (Array.isArray(value)) {\n\t\t\t\tfor (const child of value) if (child && typeof child.type === 'string') out.push(child);\n\t\t\t} else if (value && typeof value.type === 'string') {\n\t\t\t\tout.push(value);\n\t\t\t}\n\t\t}\n\t\tchildNodes.set(node, out);\n\t\treturn out;\n\t}\n\tfunction walk(node, visit, ancestors = []) {\n\t\tif (!node || typeof node.type !== 'string') return;\n\t\tvisit(node, ancestors);\n\t\tancestors.push(node);\n\t\tfor (const child of children(node)) walk(child, visit, ancestors);\n\t\tancestors.pop();\n\t}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tif (node.type === 'Identifier') {\n\t\t\tconst local = table.bare.get(node.name);\n",
+				"ours": "\t\tif (node.type === 'Identifier') {\n\t\t\tif (shadowed(file, node.name, ancestors)) return [];\n\t\t\tconst local = table.bare.get(node.name);\n"
+			},
+			{
+				"lead": "\t\t\tconst imported = table.imports.get(node.name);\n\t\t\tconst methodAlias = table.methodAliases.get(node.name);\n\t\t\tif ((!local && !imported && !methodAlias) || shadowed(file, node.name, ancestors)) return [];\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tif (local) return local.map((fn) => ({ file, fn }));\n\t\t\tif (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));\n",
+				"ours": "\t\t\tif (local) return local.map((fn) => ({ file, fn }));\n\t\t\tconst imported = table.imports.get(node.name);\n\t\t\tif (imported) return (tables.get(imported.file).bare.get(imported.name) ?? []).map((fn) => ({ file: imported.file, fn }));\n"
+			},
+			{
+				"lead": "\t\t\tif (methodAlias) {\n",
+				"ours": "\t\t\tconst methodAlias = table.methodAliases.get(node.name);\n\t\t\tif (methodAlias) {\n"
+			},
+			{
 				"lead": "\t\t\treturn !(argument?.type === 'Identifier' && argument.name === CONTROL_LANE);\n",
 				"ours": "\t\t\treturn !((argument?.type === 'Identifier' && argument.name === CONTROL_LANE) ||\n\t\t\t\t(argument?.type === 'Literal' && argument.value === 'control'));\n"
+			},
+			{
+				"lead": "\t\tancestors.push(node);\n\t\tfor (const child of children(node)) walkRun(child, visit, ancestors);\n\t\tancestors.pop();\n",
+				"ours": "\t\tconst next = [...ancestors, node];\n\t\tfor (const child of children(node)) walkRun(child, visit, next);\n"
+			},
+			{
+				"lead": "\t// Resolve the call edges once and follow them back from direct gate callers.\n\t// A recursive call chain with no gate caller never enters the worklist.\n\tconst callers = new Map();\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tconst pending = [];\n\tconst markReaching = (fn) => {\n\t\tif (reaching.has(fn)) return;\n\t\treaching.add(fn);\n\t\tpending.push(fn);\n\t};\n\tconst recordCallers = (targets, caller) => {\n\t\tfor (const { fn } of targets) {\n\t\t\tif (!callers.has(fn)) callers.set(fn, new Set());\n\t\t\tcallers.get(fn).add(caller);\n\t\t}\n\t};\n\tfor (const { file, fn } of allFunctions) {\n\t\twalkRun(fn.body, (node, ancestors) => {\n\t\t\tif (node.type !== 'CallExpression' || reaching.has(fn)) return;\n\t\t\tif (isGateCall(node, DECIDING_GATE_METHODS)) {\n\t\t\t\tmarkReaching(fn);\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tconst path = [fn, ...ancestors];\n\t\t\trecordCallers(targets(file, node, path), fn);\n\t\t\t// Named synchronous callbacks can run inside the call.\n\t\t\tfor (const arg of node.arguments) {\n\t\t\t\tif ((arg.type === 'Identifier' || arg.type === 'MemberExpression') && !laterCallback(file, node, arg)) {\n\t\t\t\t\trecordCallers(named(file, arg, path), fn);\n",
+				"ours": "\tlet changed = true;\n\twhile (changed) {\n\t\tchanged = false;\n\t\tfor (const { file, fn } of allFunctions) {\n\t\t\tif (reaching.has(fn)) continue;\n\t\t\tlet reaches = false;\n\t\t\twalkRun(fn.body, (node, ancestors) => {\n\t\t\t\tif (reaches || node.type !== 'CallExpression') return;\n\t\t\t\tconst path = [fn, ...ancestors];\n\t\t\t\tif (isGateCall(node, DECIDING_GATE_METHODS) || targets(file, node, path).some((t) => reaching.has(t.fn))) {\n\t\t\t\t\treaches = true;\n\t\t\t\t\treturn;\n"
+			},
+			{
+				"lead": "\t\t\t}\n\t\t});\n\t}\n\tfor (let i = 0; i < pending.length; i++) {\n\t\tfor (const caller of callers.get(pending[i]) ?? []) markReaching(caller);\n",
+				"ours": "\t\t\t\t// A named callback may execute inside the call, including cork().\n\t\t\t\t// A timer, promise or event listener runs as a later operation.\n\t\t\t\treaches = node.arguments.some((arg) => (arg.type === 'Identifier' || arg.type === 'MemberExpression') &&\n\t\t\t\t\t!laterCallback(file, node, arg) && named(file, arg, path).some((t) => reaching.has(t.fn)));\n\t\t\t});\n\t\t\tif (reaches) { reaching.add(fn); changed = true; }\n\t\t}\n"
 			},
 			{
 				"lead": "\t// try whose finally calls deliveryAuthorization.finish(x).\n",
@@ -4625,19 +4685,35 @@
 			},
 			{
 				"lead": "\t// Functions every reference to which is a scoped call.\n",
-				"ours": "\t// Functions every reference to which is a scoped call or an immediate call\n\t// through the worker's disabled-policy branch.\n\tconst armedFiles = new Set(files.filter(({ ast }) => ast.body.some((node) =>\n\t\tnode.type === 'ImportDeclaration' && node.source.value === './delivery-authorization.js' &&\n\t\tnode.specifiers.some((spec) => spec.imported?.name === 'deliveryAuthorizationArmed' && spec.local.name === 'deliveryAuthorizationArmed')\n\t)).map(({ file }) => file));\n\tconst sharedFiles = new Set(files.filter(({ ast }) => ast.body.some((node) =>\n\t\tnode.type === 'ImportDeclaration' && node.source.value === './ws-facade.js' &&\n\t\tnode.specifiers.some((spec) => spec.imported?.name === 'publishShared' && spec.local.name === 'publishShared')\n\t)).map(({ file }) => file));\n\tconst sharedCall = (call) => call?.type === 'CallExpression' &&\n\t\tcall.callee.type === 'Identifier' && call.callee.name === 'publishShared';\n\tfunction isUnarmedReturn({ file, call, ancestors }) {\n\t\tif (call === null || !armedFiles.has(file) || !call.arguments.every((arg) => arg.type === 'Identifier')) return false;\n\t\tconst guard = ancestors.at(-5);\n\t\tconst block = ancestors.at(-4);\n\t\tconst statement = ancestors.at(-3);\n\t\treturn guard?.type === 'IfStatement' && guard.test.type === 'UnaryExpression' && guard.test.operator === '!' &&\n\t\t\tguard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&\n\t\t\tguard.consequent === block && block.type === 'BlockStatement' && block.body.length === 1 &&\n\t\t\tstatement.type === 'ReturnStatement' && statement.argument === call;\n\t}\n\tfunction isUnarmedLoop(file, ancestors) {\n\t\tif (!armedFiles.has(file)) return false;\n\t\tconst block = ancestors.at(-1);\n\t\tconst guard = ancestors.at(-2);\n\t\treturn guard?.type === 'IfStatement' && guard.test.type === 'UnaryExpression' && guard.test.operator === '!' &&\n\t\t\tguard.test.argument.type === 'Identifier' && guard.test.argument.name === 'deliveryAuthorizationArmed' &&\n\t\t\tguard.consequent === block && block.type === 'BlockStatement';\n\t}\n"
+				"ours": "\t// Functions every reference to which is a scoped call or an immediate call\n\t// through the worker's disabled-policy branch.\n\tconst armedFiles = new Set(files.filter(({ ast }) => ast.body.some((node) =>\n\t\tnode.type === 'ImportDeclaration' && node.source.value === './delivery-authorization.js' &&\n\t\tnode.specifiers.some((spec) => spec.imported?.name === 'deliveryAuthorizationArmed' && spec.local.name === 'deliveryAuthorizationArmed')\n\t)).map(({ file }) => file));\n\tconst sharedFiles = new Set(files.filter(({ ast }) => ast.body.some((node) =>\n\t\tnode.type === 'ImportDeclaration' && node.source.value === './ws-facade.js' &&\n\t\tnode.specifiers.some((spec) => spec.imported?.name === 'publishShared' && spec.local.name === 'publishShared')\n\t)).map(({ file }) => file));\n\tconst sharedCall = (call) => call?.type === 'CallExpression' &&\n\t\tcall.callee.type === 'Identifier' && call.callee.name === 'publishShared';\n\t// `!deliveryAuthorizationArmed`, also as one side of an `&&`.\n\tconst isUnarmedTest = (test) => test.type === 'LogicalExpression'\n\t\t? test.operator === '&&' && (isUnarmedTest(test.left) || isUnarmedTest(test.right))\n\t\t: test.type === 'UnaryExpression' && test.operator === '!' &&\n\t\t\ttest.argument.type === 'Identifier' && test.argument.name === 'deliveryAuthorizationArmed';\n\tfunction isUnarmedReturn({ file, call, ancestors }) {\n\t\tif (call === null || !armedFiles.has(file) || !call.arguments.every((arg) => arg.type === 'Identifier')) return false;\n\t\tconst guard = ancestors.at(-5);\n\t\tconst block = ancestors.at(-4);\n\t\tconst statement = ancestors.at(-3);\n\t\treturn guard?.type === 'IfStatement' && isUnarmedTest(guard.test) &&\n\t\t\tguard.consequent === block && block.type === 'BlockStatement' && block.body.length === 1 &&\n\t\t\tstatement.type === 'ReturnStatement' && statement.argument === call;\n\t}\n\tfunction isUnarmedLoop(file, ancestors) {\n\t\tif (!armedFiles.has(file)) return false;\n\t\tconst block = ancestors.at(-1);\n\t\tconst guard = ancestors.at(-2);\n\t\treturn guard?.type === 'IfStatement' && isUnarmedTest(guard.test) &&\n\t\t\tguard.consequent === block && block.type === 'BlockStatement';\n\t}\n"
 			},
 			{
 				"lead": "\t\t\t\treferences.get(target.fn).push({ call, ancestors: [...ancestors, node] });\n",
 				"ours": "\t\t\t\treferences.get(target.fn).push({ file, call, ancestors: [...ancestors, node] });\n"
 			},
 			{
+				"lead": "\tconst insideScope = (ancestors) => ancestors.some((node) => scopeBlocks.has(node) || scopedFunctions.has(node));\n\tlet changed = true;\n\twhile (changed) {\n",
+				"ours": "\tconst insideScope = (ancestors) => ancestors.some((node) => scopeBlocks.has(node) || scopedFunctions.has(node));\n\tchanged = true;\n\twhile (changed) {\n"
+			},
+			{
 				"lead": "\t\t\tif (refs.every((ref) => ref.call !== null && insideScope(ref.ancestors))) { scopedFunctions.add(fn); changed = true; }\n",
 				"ours": "\t\t\tif (refs.every((ref) => ref.call !== null && (insideScope(ref.ancestors) || isUnarmedReturn(ref)))) { scopedFunctions.add(fn); changed = true; }\n"
 			},
 			{
+				"lead": "\t\t\tif (node.type === 'Identifier' && (node.name === GATE_NAME || node.name === 'batchDelivery')) {\n",
+				"ours": "\t\t\tif (node.type === 'Identifier' && node.name === GATE_NAME) {\n"
+			},
+			{
+				"lead": "\t\t\t\t\t(parent?.type === 'MemberExpression' && parent.property === node && !parent.computed && node.name === 'batchDelivery') ||\n\t\t\t\t\t(node.name === 'batchDelivery' && parent?.type === 'VariableDeclarator' && parent.id === node &&\n\t\t\t\t\t\tisGateCall(parent.init, new Set(['batchDelivery']))) ||\n",
+				"ours": ""
+			},
+			{
 				"lead": "\t\t\t\t\t\tparent.init.callee.type === 'Identifier' && parent.init.callee.name === 'createDeliveryAuthorization');\n",
 				"ours": "\t\t\t\t\t\tparent.init.callee.type === 'Identifier' && ['createDeliveryAuthorization', 'createWorkerDeliveryBoundary'].includes(parent.init.callee.name));\n"
+			},
+			{
+				"lead": "\t\t\tif (node.type === 'CallExpression' && node.callee.type === 'MemberExpression') {\n\t\t\t\tif (isGateCall(node, DECIDING_GATE_METHODS) && node.callee.object.name === 'batchDelivery' &&\n\t\t\t\t\t!insideScope(here)) report('sequence');\n\t\t\t\tif (isGateCall(node, new Set(['batchDelivery'])) && ancestors.at(-1)?.id?.name !== 'batchDelivery') report('alias');\n\t\t\t}\n\t\t\tif (isLoop(node) && !insideScope(here)) {\n",
+				"ours": "\t\t\tif (isLoop(node) && !insideScope(here) && isUnarmedLoop(file, ancestors)) {\n\t\t\t\t// A send can install a policy synchronously. Inspect every dispatch\n\t\t\t\t// inside the loop, even if a change removes the gate call entirely.\n\t\t\t\tlet unsafe = false;\n\t\t\t\twalk(node.body, (call, parents) => {\n\t\t\t\t\tif (call.type !== 'CallExpression') return;\n\t\t\t\t\tconst name = call.callee.property?.name ?? call.callee.property?.value;\n\t\t\t\t\tif (name !== 'send' && !sharedCall(call) && !reachingCall(file, call)) return;\n\t\t\t\t\tconst choice = parents.at(-1);\n\t\t\t\t\tconst plain = choice?.alternate;\n\t\t\t\t\tconst recipient = sharedCall(plain) && sharedFiles.has(file) ? plain.arguments[0]\n\t\t\t\t\t\t: plain?.callee?.property?.name === 'send' ? plain.callee.object : null;\n\t\t\t\t\tif (choice?.type !== 'ConditionalExpression' ||\n\t\t\t\t\t\tchoice.test.type !== 'Identifier' || choice.test.name !== 'deliveryAuthorizationArmed' ||\n\t\t\t\t\t\tchoice.consequent.callee?.object?.name !== GATE_NAME ||\n\t\t\t\t\t\tchoice.consequent.callee?.property?.name !== 'send' ||\n\t\t\t\t\t\trecipient?.type !== 'Identifier' || recipient.name === GATE_NAME ||\n\t\t\t\t\t\tchoice.consequent.arguments[0]?.name !== recipient.name) unsafe = true;\n\t\t\t\t});\n\t\t\t\tif (unsafe) report('loop');\n\t\t\t} else if (isLoop(node) && !insideScope(here)) {\n"
 			}
 		]
 	},
@@ -4847,6 +4923,10 @@
 			{
 				"lead": "\t\tfor (const rel of ['src/runtime/handler.js', 'src/testing.js', 'src/vite.js']) {\n",
 				"ours": "\t\tfor (const rel of ['src/runtime/handler/realtime.js', 'src/testing.js', 'src/vite.js']) {\n"
+			},
+			{
+				"lead": "\t\t\tconst code = rel === 'src/vite.js' ? 'code' : 'closeCode';\n",
+				"ours": "\t\t\tconst code = rel === 'src/testing.js' ? 'closeCode' : 'code';\n"
 			}
 		]
 	},
@@ -4895,7 +4975,21 @@
 		"file": "test/fixture/src/hooks.ws.relay-generation.js"
 	},
 	{
-		"file": "test/primary-relay-generation-real.test.js"
+		"file": "test/primary-relay-generation-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tObject.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: '2',\n\t\t\tCLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: String(ringKB), RESTART_ON_STATE_DIVERGENCE: '0', SHUTDOWN_TIMEOUT: '2' });\n",
+				"ours": "\t\tObject.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: '2', CLUSTER_RELAY_RING_KB: String(ringKB), RESTART_ON_STATE_DIVERGENCE: '0', SHUTDOWN_TIMEOUT: '2' });\n"
+			},
+			{
+				"lead": "\t\t\t\tconst workers = new Set([...output.matchAll(/Worker thread (\\d+) registered/g)].map(match => match[1]));\n\t\t\t\tif (output.includes('Acceptor listening') && workers.size === 2) resolve();\n",
+				"ours": "\t\t\t\tconst workers = new Set([...output.matchAll(/Worker thread (\\d+) listening/g)].map(match => match[1]));\n\t\t\t\tif (workers.size === 2) resolve();\n"
+			},
+			{
+				"lead": "\t\t}), 20000, 'Two-worker acceptor did not become ready\\n' + output);\n",
+				"ours": "\t\t}), 20000, 'The two workers did not become ready\\n' + output);\n"
+			}
+		]
 	},
 	{
 		"file": "test/request-topic.test.js",
@@ -5082,7 +5176,17 @@
 		"file": "test/fixture/src/hooks.ws.relay-codec-failure.js"
 	},
 	{
-		"file": "test/relay-codec-failure-real.test.js"
+		"file": "test/relay-codec-failure-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tObject.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: String(workerCount), CLUSTER_MODE: 'acceptor', CLUSTER_RELAY_RING_KB: ring ? '256' : '0', ORIGIN: 'http://localhost' });\n",
+				"ours": "\t\tObject.assign(env, { HOST: '127.0.0.1', PORT: String(port), CLUSTER_WORKERS: String(workerCount), CLUSTER_RELAY_RING_KB: ring ? '256' : '0', ORIGIN: 'http://localhost' });\n"
+			},
+			{
+				"lead": "\t\t\t// The acceptor starts listening as soon as the first worker registers.\n\t\t\tconst registered = new Set(Array.from(output.matchAll(/Worker thread (\\d+) registered/g), match => match[1]));\n\t\t\treturn output.includes('Acceptor listening') && registered.size >= workerCount;\n",
+				"ours": "\t\t\t// Every worker listens for itself.\n\t\t\tconst registered = new Set(Array.from(output.matchAll(/Worker thread (\\d+) listening/g), match => match[1]));\n\t\t\treturn registered.size >= workerCount;\n"
+			}
+		]
 	},
 	{
 		"file": "test/identity-revocation-types.test.js",
@@ -5673,7 +5777,21 @@
 		"file": "src/runtime/utils/open-subscribe-notice.js"
 	},
 	{
-		"file": "test/open-subscribe-notice-real.test.js"
+		"file": "test/open-subscribe-notice-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tconst cluster = await run('resumeopen', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' });\n",
+				"ours": "\t\tconst cluster = await run('resumeopen', { CLUSTER_WORKERS: '3' });\n"
+			},
+			{
+				"lead": "\t\tconst { refused } = await run('upgradegrant', { CLUSTER_WORKERS: '3', CLUSTER_MODE: 'acceptor' }, Array(6).fill(BATCH));\n",
+				"ours": "\t\tconst { refused } = await run('upgradegrant', { CLUSTER_WORKERS: '3' }, Array(6).fill(BATCH));\n"
+			},
+			{
+				"lead": "\tit.each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' }]])('says once in %s why a page that only watches stays empty', async (_name, env) => {\n",
+				"ours": "\tit.each([['one process', {}], ['two workers', { CLUSTER_WORKERS: '2' }]])('says once in %s why a page that only watches stays empty', async (_name, env) => {\n"
+			}
+		]
 	},
 	{
 		"file": "test/builtin-metrics-registry.test.js"
@@ -5993,7 +6111,7 @@
 		"adaptations": [
 			{
 				"lead": "import { collectRequestHeaders, createRequest, framingRefusal, isFramingHeader } from './runtime/utils/request-headers.js';\n",
-				"ours": "import { collectRequestHeaders, isFramingHeader } from './runtime/utils/request-headers.js';\n"
+				"ours": "import { collectRequestHeaders, createRequest, isFramingHeader } from './runtime/utils/request-headers.js';\n"
 			},
 			{
 				"lead": "import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';\n",
@@ -6110,10 +6228,6 @@
 			{
 				"lead": "\t\t\tif (FORBIDDEN_METHODS.has(method.toLowerCase())) return send405(res);\n",
 				"ours": "\t\t\tif (FORBIDDEN_METHODS.has(method)) return send405(res);\n"
-			},
-			{
-				"lead": "\t\t\t\t\trequest = createRequest(adminParsed, { method, headers: adminHeaders, body, signal: adminController.signal });\n",
-				"ours": "\t\t\t\t\trequest = new Request(adminParsed, { method, headers: adminHeaders, body, signal: adminController.signal });\n"
 			},
 			{
 				"lead": "\t\t\t\twhile (wsConnections.size > 0 && monotonicNow() < kickDeadline) {\n",
@@ -6594,5 +6708,1037 @@
 				"ours": " * The primary also refreshes its own view of the cert's identity (fingerprint\n * + hosts + expiry) for observability; a cert that fails to parse is reported\n * via `onError` and the previous state is kept (workers validate independently\n * and keep serving the previous cert). The per-worker post is best-effort (a\n * worker mid-exit may throw).\n"
 			}
 		]
+	},
+	{
+		"file": "test/adapter.test.js"
+	},
+	{
+		"file": "test/admin-path-confusion-real.test.js"
+	},
+	{
+		"file": "test/admin-response-cancel-real.test.js"
+	},
+	{
+		"file": "test/api-docs-contract.test.js"
+	},
+	{
+		"file": "test/auth-body-timing-real.test.js"
+	},
+	{
+		"file": "test/auth-client-origin-real.test.js"
+	},
+	{
+		"file": "test/auth-preflight-rate-limit.test.js"
+	},
+	{
+		"file": "test/authenticate-cookies-real.test.js"
+	},
+	{
+		"file": "test/authenticate.test.js"
+	},
+	{
+		"file": "test/backpressure-dropped.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('wires the uWS behavior callback directly to the exact counter', () => {\n\t\tconst source = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');\n\t\tconst ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });\n\t\tconst behaviorObjects = [];\n\t\twalk(ast, (node) => {\n\t\t\tif (node.type !== 'ObjectExpression') return;\n\t\t\tconst names = new Set(node.properties.map(propertyName));\n\t\t\tif (names.has('open') && names.has('message') && names.has('drain') && names.has('close')) {\n\t\t\t\tbehaviorObjects.push(node);\n\t\t\t}\n\t\t});\n\t\texpect(behaviorObjects).toHaveLength(1);\n\t\tconst dropped = behaviorObjects[0].properties.find((property) => propertyName(property) === 'dropped');\n\t\texpect(dropped).toBeDefined();\n\t\texpect(dropped.value.type).toBe('ArrowFunctionExpression');\n\t\texpect(dropped.value.params.map((param) => param.name)).toEqual(['ws', 'message']);\n\n\t\t// Only a call that IS a statement of the callback counts, and only one\n\t\t// the callback reaches: the arrow's expression body, or an expression\n\t\t// statement in its block before the first return or throw, or the\n\t\t// returned expression itself. A walk that collected every\n\t\t// CallExpression would still find the call inside\n\t\t// `false && recordBackpressureDrop(counters, message)`, where it is the\n\t\t// right operand of a logical expression and never runs, and a walk over\n\t\t// every statement would still find it after `return;` - the same\n\t\t// blindness a substring pin has, in the one place this file is the only\n\t\t// guard.\n\t\tconst body = dropped.value.body;\n\t\tconst calls = [];\n\t\tif (body.type === 'BlockStatement') {\n\t\t\tfor (const statement of body.body) {\n\t\t\t\tif (statement.type === 'ExpressionStatement') calls.push(statement.expression);\n\t\t\t\telse if (statement.type === 'ReturnStatement') { if (statement.argument) calls.push(statement.argument); break; }\n\t\t\t\telse if (statement.type === 'ThrowStatement') break;\n\t\t\t}\n\t\t} else {\n\t\t\tcalls.push(body);\n\t\t}\n\t\texpect(calls.some((call) =>\n\t\t\tcall.type === 'CallExpression' &&\n\t\t\tcall.callee.type === 'Identifier' &&\n\t\t\tcall.callee.name === 'recordBackpressureDrop' &&\n\t\t\tcall.arguments[0]?.type === 'Identifier' && call.arguments[0].name === 'counters' &&\n\t\t\tcall.arguments[1]?.type === 'Identifier' && call.arguments[1].name === 'message'\n\t\t)).toBe(true);\n\n\t\t// uWebSockets.js calls this in the middle of a publish. Any call on a\n\t\t// socket or the app from here can lose or repeat what others get, so the\n\t\t// callback has these statements and no others.\n\t\texpect(statements(source, body)).toEqual(['recordBackpressureDrop(counters, message);', 'skippedEvents.lost(ws, openUserData(ws));']);\n\t\tconst testing = readFileSync(new URL('../src/testing.js', import.meta.url), 'utf8');\n\t\tconst mirrored = [];\n\t\twalk(acorn.parse(testing, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {\n\t\t\tif (propertyName(node) === 'dropped' && node.value.type === 'FunctionExpression') mirrored.push(statements(testing, node.value.body));\n\t\t});\n\t\texpect(mirrored).toEqual([['skippedEvents.lost(ws, openUserData(ws));']]);\n\n\t\tconst sampler = readFileSync(new URL('../src/runtime/handler/pressure-metrics.js', import.meta.url), 'utf8');\n\t\texpect(sampler).toContain('takeBackpressureDropWindow(counters)');\n\t\texpect(sampler).toContain('pressureSnapshot.droppedFrames = droppedFrames');\n\t\texpect(sampler).toContain('pressureSnapshot.droppedBytes = droppedBytes');\n\t\texpect(source).toContain('mDroppedFrames?.inc({}, counters.lastDroppedFrames)');\n\t\texpect(source).toContain('mDroppedBytes?.inc({}, counters.lastDroppedBytes)');\n\t});\n\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/backpressure.test.js"
+	},
+	{
+		"file": "test/batch-authz-order-real.test.js"
+	},
+	{
+		"file": "test/batch-hook-input-isolation.test.js"
+	},
+	{
+		"file": "test/batch-recover-prehook-denial.test.js"
+	},
+	{
+		"file": "test/batch-seq-atomic-real.test.js"
+	},
+	{
+		"file": "test/batch-tombstone-real.test.js"
+	},
+	{
+		"file": "test/build-static-env-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t'[adapter-uws] Skipping reserved environment key \"class\" in $env/static/private.',\n\t\t'[adapter-uws] Skipping reserved environment key \"arguments\" in $env/static/private.'\n",
+				"ours": "\t\t'[adapter-ws] Skipping reserved environment key \"class\" in $env/static/private.',\n\t\t'[adapter-ws] Skipping reserved environment key \"arguments\" in $env/static/private.'\n"
+			}
+		]
+	},
+	{
+		"file": "test/cgroup-scope.test.js"
+	},
+	{
+		"file": "test/check-tracked-imports.test.js"
+	},
+	{
+		"file": "test/client-core-events-real.test.js"
+	},
+	{
+		"file": "test/client-diagnostic.test.js"
+	},
+	{
+		"file": "test/client-presence-delivery-real.test.js"
+	},
+	{
+		"file": "test/client-real.test.js"
+	},
+	{
+		"file": "test/client-revoked-real.test.js"
+	},
+	{
+		"file": "test/client-session-generation.test.js"
+	},
+	{
+		"file": "test/client-store-seed-real.test.js"
+	},
+	{
+		"file": "test/client-unsubscribe-batch-order.test.js"
+	},
+	{
+		"file": "test/close-backpressure.test.js"
+	},
+	{
+		"file": "test/closed-ws-abort.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/cluster-relay-frame-ceiling-real.test.js",
+		"adaptations": [
+			{
+				"lead": "try { require.resolve('uWebSockets.js'); } catch { hasUws = false; }\n",
+				"ours": "try { require.resolve('ws'); } catch { hasUws = false; }\n"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_MODE: 'acceptor',\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\t// The acceptor listens once its first worker is ready, and every\n\t\t\t\t// connection made before the second registers lands on the first.\n\t\t\t\tif (output.includes('Acceptor listening')\n\t\t\t\t\t&& [...new Set([...output.matchAll(/Worker thread (\\d+) registered/g)].map((m) => m[1]))].length >= 2) resolve(true);\n",
+				"ours": "\t\t\t\tif ([...new Set([...output.matchAll(/Worker thread (\\d+) listening/g)].map((m) => m[1]))].length >= 2) resolve(true);\n"
+			},
+			{
+				"lead": "\t// The retry HOLDS every same-worker connection open until a different worker\n\t// answers, and only then lets them go. Closing each one before trying again\n\t// is the intuitive spelling and it fights the acceptor: a worker that just\n\t// lost a connection is the emptiest one, so the next connect goes straight\n\t// back to it, and the loop can spend all twelve attempts on a single worker.\n\t// That is not hypothetical - it is how this failed one full run, under a\n\t// load that made the distribution lopsided enough for the effect to show.\n\t// Parking the connections instead pushes the acceptor along.\n",
+				"ours": "\t// The kernel picks the worker, so connections are opened until one lands on\n\t// another worker, and the others are closed after that.\n"
+			},
+			{
+				"lead": "\t\t/** Same-worker landings, kept open so the acceptor stops choosing that worker. */\n",
+				"ours": "\t\t/** Same-worker landings. */\n"
+			},
+			{
+				"lead": "\t\t\tfor (let attempt = 0; attempt < 12; attempt++) {\n",
+				"ours": "\t\t\tfor (let attempt = 0; attempt < 40; attempt++) {\n"
+			},
+			{
+				"lead": "\t\t\t`could not place two clients on distinct workers - 12 connections all landed on thread ${aThread}`\n",
+				"ours": "\t\t\t`could not place two clients on distinct workers - 40 connections all landed on thread ${aThread}`\n"
+			}
+		]
+	},
+	{
+		"file": "test/cluster-relay-overflow-exit.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('routes RingWriter onOverflow through exitWorkerClean(1) and forbids bare process.exit in worker paths', () => {\n\t\tconst ast = acorn.parse(INDEX_SOURCE, {\n\t\t\tecmaVersion: 'latest',\n\t\t\tsourceType: 'module'\n\t\t});\n\n\t\tconst primaryBranch = ast.body.find(\n\t\t\t(stmt) =>\n\t\t\t\tstmt.type === 'IfStatement' &&\n\t\t\t\tstmt.test.type === 'Identifier' &&\n\t\t\t\tstmt.test.name === 'is_primary'\n\t\t);\n\t\texpect(primaryBranch?.alternate, 'worker/single-process else branch must exist').toBeTruthy();\n\n\t\t// Every process.exit(...) in the worker/single-process branch must live\n\t\t// inside exitWorkerClean (single-process direct exit or next-turn timer).\n\t\tconst bareExits = [];\n\t\twalkAst(primaryBranch.alternate, (node, ancestors) => {\n\t\t\tif (!isProcessExitCall(node)) return;\n\t\t\tconst insideCleanExit = ancestors.some(\n\t\t\t\t(a) => a.type === 'FunctionDeclaration' && a.id?.name === 'exitWorkerClean'\n\t\t\t);\n\t\t\tif (!insideCleanExit) bareExits.push(INDEX_SOURCE.slice(node.start, node.end));\n\t\t});\n\t\texpect(bareExits, 'no worker path outside exitWorkerClean may call process.exit').toEqual([]);\n\n\t\t// Find the worker's RingWriter onOverflow property specifically.\n\t\tlet overflowHandler = null;\n\t\twalkAst(primaryBranch.alternate, (node) => {\n\t\t\tif (\n\t\t\t\tnode.type === 'Property' &&\n\t\t\t\tnode.key.type === 'Identifier' &&\n\t\t\t\tnode.key.name === 'onOverflow'\n\t\t\t) {\n\t\t\t\toverflowHandler = node.value;\n\t\t\t}\n\t\t});\n\t\texpect(overflowHandler, 'worker RingWriter must declare an onOverflow handler').toBeTruthy();\n\n\t\tlet cleanExitCalls = 0;\n\t\tlet rawExitCalls = 0;\n\t\twalkAst(overflowHandler, (node) => {\n\t\t\tif (\n\t\t\t\tisNamedCall(node, 'exitWorkerClean') &&\n\t\t\t\tnode.arguments.length === 1 &&\n\t\t\t\tnode.arguments[0].type === 'Literal' &&\n\t\t\t\tnode.arguments[0].value === 1\n\t\t\t) {\n\t\t\t\tcleanExitCalls++;\n\t\t\t}\n\t\t\tif (isProcessExitCall(node)) rawExitCalls++;\n\t\t});\n\t\texpect(cleanExitCalls, 'onOverflow must invoke exitWorkerClean(1)').toBe(1);\n\t\texpect(rawExitCalls, 'onOverflow must not invoke raw process.exit').toBe(0);\n\t});\n\n\tit('closes worker relay rings in both graceful_shutdown and exitWorkerClean and guards late startup', () => {\n\t\tconst ast = acorn.parse(INDEX_SOURCE, {\n\t\t\tecmaVersion: 'latest',\n\t\t\tsourceType: 'module'\n\t\t});\n\n\t\tconst primaryBranch = ast.body.find(\n\t\t\t(stmt) =>\n\t\t\t\tstmt.type === 'IfStatement' &&\n\t\t\t\tstmt.test.type === 'Identifier' &&\n\t\t\t\tstmt.test.name === 'is_primary'\n\t\t);\n\t\texpect(primaryBranch?.alternate).toBeTruthy();\n\n\t\tlet exitWorkerCleanFn = null;\n\t\tlet gracefulShutdownFn = null;\n\t\tlet closeWorkerRelayFn = null;\n\t\twalkAst(primaryBranch.alternate, (node) => {\n\t\t\tif (node.type !== 'FunctionDeclaration' || !node.id) return;\n\t\t\tif (node.id.name === 'exitWorkerClean') exitWorkerCleanFn = node;\n\t\t\tif (node.id.name === 'graceful_shutdown') gracefulShutdownFn = node;\n\t\t\tif (node.id.name === 'closeWorkerRelay') closeWorkerRelayFn = node;\n\t\t});\n\n\t\texpect(exitWorkerCleanFn, 'exitWorkerClean must exist').toBeTruthy();\n\t\texpect(gracefulShutdownFn, 'graceful_shutdown must exist').toBeTruthy();\n\t\texpect(closeWorkerRelayFn, 'closeWorkerRelay helper must exist').toBeTruthy();\n\n\t\tconst countCalls = (fnNode, name) => {\n\t\t\tlet n = 0;\n\t\t\twalkAst(fnNode, (node) => {\n\t\t\t\tif (isNamedCall(node, name)) n++;\n\t\t\t});\n\t\t\treturn n;\n\t\t};\n\n\t\texpect(countCalls(exitWorkerCleanFn, 'closeWorkerRelay'), 'exitWorkerClean must close relay rings').toBeGreaterThanOrEqual(1);\n\t\texpect(countCalls(gracefulShutdownFn, 'closeWorkerRelay'), 'graceful_shutdown must close relay rings').toBeGreaterThanOrEqual(1);\n\t\texpect(countCalls(closeWorkerRelayFn, 'closeRelayRingWriter'), 'closeWorkerRelay must close outbound ringWriter').toBe(1);\n\n\t\t// Relay ring startup must be skipped when teardown already started during boot.\n\t\texpect(INDEX_SOURCE).toContain('if (workerData?.relayRing && !workerExiting && !shutting_down)');\n\t});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n\tit('the runtime closeWorkerRelay settles both rings in a worker with a simulated overflow exit', async () => {\n\t\t// Run the actual teardown body against live ring objects. Only the surrounding\n\t\t// exit callback is simulated, so we can inspect both rings before exit.\n\t\tlet teardown;\n\t\twalkAst(acorn.parse(INDEX_SOURCE, { ecmaVersion: 'latest', sourceType: 'module' }), node => {\n\t\t\tif (node.type === 'FunctionDeclaration' && node.id?.name === 'closeWorkerRelay') {\n\t\t\t\tteardown = INDEX_SOURCE.slice(node.start, node.end);\n\t\t\t}\n\t\t});\n\t\texpect(teardown).toBeDefined();\n\t\tconst upSab = createRelayRingBuffer(1024);\n\t\tconst downSab = createRelayRingBuffer(1024);\n\n\t\tconst workerCode = `\n\t\t\timport { parentPort, workerData } from 'node:worker_threads';\n\t\t\timport { RingReader, RingWriter } from ${JSON.stringify(RELAY_RING_URL)};\n\t\t\timport { batchRelay, closeRelayRingWriter, setRelayRingWriter } from ${JSON.stringify(RELAY_HANDLER_URL)};\n\n\t\t\tlet relayReader = null;\n\t\t\tlet workerExiting = false;\n\t\t\tlet overflowCount = 0;\n\n\t\t\t${teardown}\n\n\t\t\tfunction exitWorkerClean(code) {\n\t\t\t\tif (workerExiting) return;\n\t\t\t\tworkerExiting = true;\n\t\t\t\tcloseWorkerRelay();\n\t\t\t\tsetTimeout(() => {\n\t\t\t\t\tparentPort.postMessage({\n\t\t\t\t\t\ttype: 'pre-exit-state',\n\t\t\t\t\t\toverflowCount,\n\t\t\t\t\t\twriterClosed: writer.closed,\n\t\t\t\t\t\twriterFlushArmed: writer.flushArmed,\n\t\t\t\t\t\treaderClosed: readerRef.closed,\n\t\t\t\t\t\treaderWaiting: readerRef.waiting\n\t\t\t\t\t});\n\t\t\t\t\tprocess.exit(code);\n\t\t\t\t}, 20);\n\t\t\t}\n\n\t\t\tconst writer = new RingWriter(workerData.up, {\n\t\t\t\tmaxPendingBytes: 1024,\n\t\t\t\tmaxPendingAgeMs: 60000,\n\t\t\t\tonOverflow: (event) => {\n\t\t\t\t\toverflowCount++;\n\t\t\t\t\tparentPort.postMessage({ type: 'overflow', reason: event.reason });\n\t\t\t\t\texitWorkerClean(1);\n\t\t\t\t}\n\t\t\t});\n\t\t\tsetRelayRingWriter(writer);\n\n\t\t\tconst readerRef = new RingReader(workerData.down, () => {});\n\t\t\trelayReader = readerRef;\n\t\t\trelayReader.start();\n\n\t\t\t// Pump commits into the undrained up ring until spill exceeds maxPendingBytes.\n\t\t\tconst big = 'x'.repeat(900);\n\t\t\tfor (let i = 0; i < 6; i++) {\n\t\t\t\tbatchRelay('room:overflow', JSON.stringify({ topic: 'room:overflow', event: 'm', data: big }), false, i + 1, undefined, undefined, undefined, true);\n\t\t\t}\n\t\t`;\n\n\t\tconst messages = [];\n\t\tconst worker = new Worker(workerCode, {\n\t\t\teval: true,\n\t\t\tworkerData: { up: upSab, down: downSab }\n\t\t});\n\t\tworker.on('message', (msg) => messages.push(msg));\n\n\t\tconst exitCode = await new Promise((resolve, reject) => {\n\t\t\tworker.on('error', reject);\n\t\t\tworker.on('exit', resolve);\n\t\t});\n\n\t\texpect(exitCode).toBe(1);\n\t\tconst overflowMsgs = messages.filter((m) => m.type === 'overflow');\n\t\texpect(overflowMsgs).toEqual([{ type: 'overflow', reason: 'bytes' }]);\n\t\tconst preExit = messages.find((m) => m.type === 'pre-exit-state');\n\t\texpect(preExit).toEqual({\n\t\t\ttype: 'pre-exit-state',\n\t\t\toverflowCount: 1,\n\t\t\twriterClosed: true,\n\t\t\twriterFlushArmed: false,\n\t\t\treaderClosed: true,\n\t\t\treaderWaiting: false\n\t\t});\n\t}, 15000);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/cluster-sequence-policy-real.test.js",
+		"adaptations": [
+			{
+				"lead": "try { require.resolve('uWebSockets.js'); } catch { hasUws = false; }\n",
+				"ours": "try { require.resolve('ws'); } catch { hasUws = false; }\n"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_WORKERS: String(totalWorkers),\n\t\t\tCLUSTER_MODE: 'acceptor'\n",
+				"ours": "\t\t\tCLUSTER_WORKERS: String(totalWorkers)\n"
+			},
+			{
+				"lead": "\t\t\t\tif (output.includes('Acceptor listening')) resolve(true);\n",
+				"ours": "\t\t\t\tif ((output.match(/Worker thread \\d+ listening/g) ?? []).length >= totalWorkers) resolve(true);\n"
+			}
+		]
+	},
+	{
+		"file": "test/cluster-worker-uncaught-app-handler.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tenv.CLUSTER_MODE = 'acceptor';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ registered/g) || []).length;\n",
+				"ours": "\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ listening/g) || []).length;\n"
+			},
+			{
+				"lead": "\t\tawait waitFor('boot', (text) => registrations(text) >= 2 && text.includes('Acceptor listening'));\n",
+				"ours": "\t\tawait waitFor('boot', (text) => registrations(text) >= 2);\n"
+			}
+		]
+	},
+	{
+		"file": "test/coalesced-cap-real.test.js"
+	},
+	{
+		"file": "test/codec-equivalence.test.js"
+	},
+	{
+		"file": "test/codec-registry.test.js"
+	},
+	{
+		"file": "test/codec-version.test.js"
+	},
+	{
+		"file": "test/connection-limit-warning-real.test.js"
+	},
+	{
+		"file": "test/connection-stats.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/consolidated-config-canary.test.js"
+	},
+	{
+		"file": "test/cursor-tick-real.test.js"
+	},
+	{
+		"file": "test/delivery-authorization-room-walk-real.test.js"
+	},
+	{
+		"file": "test/derived-revocation-real.test.js"
+	},
+	{
+		"file": "test/derived-subscription-revocation.test.js"
+	},
+	{
+		"file": "test/divergence-diagnostics-real.test.js",
+		"adaptations": [
+			{
+				"lead": "try { require.resolve('uWebSockets.js'); } catch { hasUws = false; }\n",
+				"ours": "try { require.resolve('ws'); } catch { hasUws = false; }\n"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_WORKERS: '2',\n\t\t\tCLUSTER_MODE: 'acceptor'\n",
+				"ours": "\t\t\tCLUSTER_WORKERS: '2'\n"
+			},
+			{
+				"lead": "\t\t\t\tif (output.includes('Acceptor listening')) resolve(true);\n",
+				"ours": "\t\t\t\tif ((output.match(/Worker thread \\d+ listening/g) ?? []).length >= 2) resolve(true);\n"
+			}
+		]
+	},
+	{
+		"file": "test/drain-large-write-real.test.js"
+	},
+	{
+		"file": "test/duplicate-headers.test.js"
+	},
+	{
+		"file": "test/early-wire-copies.test.js"
+	},
+	{
+		"file": "test/egress-dev.test.js"
+	},
+	{
+		"file": "test/egress-exclusions-real.test.js"
+	},
+	{
+		"file": "test/egress-real.test.js"
+	},
+	{
+		"file": "test/env-prefix-messages-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tconst { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor', WORKER_BOOT_TIMEOUT_MS: '1' }, { until: 'is below the' });\n",
+				"ours": "\t\tconst { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', WORKER_BOOT_TIMEOUT_MS: '1' }, { until: 'is below the' });\n"
+			},
+			{
+				"lead": "\t\tconst { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor', SHUTDOWN_TIMEOUT: '0' }, { until: 'istening on', shutdown: true });\n",
+				"ours": "\t\tconst { output } = await boot('hookcrashproxy', { CLUSTER_WORKERS: '2', SHUTDOWN_TIMEOUT: '0' }, { until: 'istening on', shutdown: true });\n"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_WORKERS: '1', CLUSTER_MODE: 'acceptor', SLOW_PRIMARY_INIT_MS: '1', ...settings\n",
+				"ours": "\t\t\tCLUSTER_WORKERS: '1', SLOW_PRIMARY_INIT_MS: '1', ...settings\n"
+			}
+		]
+	},
+	{
+		"file": "test/env.test.js"
+	},
+	{
+		"file": "test/envelope-names-real.test.js"
+	},
+	{
+		"file": "test/epoch-domain.test.js"
+	},
+	{
+		"file": "test/error-reference-code-spans.test.js"
+	},
+	{
+		"file": "test/error-registry-cluster-worker-error.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('reports the crashed worker, charges its slot against the restart budget, and replaces it', async () => {\n\t\tconst port = await freePort();\n\t\tconst token = randomUUID();\n\t\tconst env = { ...process.env };\n\t\tfor (const key of EVAL_TIME_ENV) delete env[key];\n\t\tenv.HOST = '127.0.0.1';\n\t\tenv.PORT = String(port);\n\t\tenv.CLUSTER_WORKERS = '2';\n\t\tenv.CLUSTER_MODE = 'acceptor';\n\t\tenv.WORKER_CRASH_DRILL_TOKEN = token;\n\n\t\tconst proc = spawn(process.execPath, [builtEntry], {\n\t\t\tcwd: fixtureDir,\n\t\t\tstdio: ['ignore', 'pipe', 'pipe'],\n\t\t\tenv\n\t\t});\n\t\tchild = proc;\n",
+				"ours": "\tit('reports the crashed worker, charges its slot against the restart budget, and replaces it', async () => {\n\t\tconst port = await freePort();\n\t\tconst token = randomUUID();\n\t\tconst env = { ...process.env };\n\t\tfor (const key of EVAL_TIME_ENV) delete env[key];\n\t\tenv.HOST = '127.0.0.1';\n\t\tenv.PORT = String(port);\n\t\tenv.CLUSTER_WORKERS = '2';\n\t\tenv.WORKER_CRASH_DRILL_TOKEN = token;\n\n\t\tconst proc = spawn(process.execPath, [builtEntry], {\n\t\t\tcwd: fixtureDir,\n\t\t\tstdio: ['ignore', 'pipe', 'pipe'],\n\t\t\tenv\n\t\t});\n\t\tchild = proc;\n"
+			},
+			{
+				"lead": "\t\t});\n\n\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ registered/g) || []).length;\n\n\t\tawait waitFor('boot',\n",
+				"ours": "\t\t});\n\n\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ listening/g) || []).length;\n\n\t\tawait waitFor('boot',\n"
+			},
+			{
+				"lead": "\t\t\t(text) => registrations(text) >= 2 && text.includes('Acceptor listening'));\n",
+				"ours": "\t\t\t(text) => registrations(text) >= 2);\n"
+			},
+			{
+				"lead": "\t\tenv.CLUSTER_MODE = 'acceptor';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ registered/g) || []).length;\n",
+				"ours": "\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ listening/g) || []).length;\n"
+			},
+			{
+				"lead": "\t\tawait waitFor('boot', (text) => registrations(text) >= 2 && text.includes('Acceptor listening'));\n",
+				"ours": "\t\tawait waitFor('boot', (text) => registrations(text) >= 2);\n"
+			}
+		]
+	},
+	{
+		"file": "test/error-registry-diagnostic.test.js"
+	},
+	{
+		"file": "test/error-registry-egress.test.js"
+	},
+	{
+		"file": "test/error-registry-hooks.test.js"
+	},
+	{
+		"file": "test/error-registry-listen.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tcreateRequire(import.meta.url).resolve('uWebSockets.js');\n",
+				"ours": "\t\tcreateRequire(import.meta.url).resolve('ws');\n"
+			},
+			{
+				"lead": "\n\tit('keeps the prose bound to the three outcomes the code delivers', () => {\n\t\t// The failure loop differs per mode, and the old sentences promised the\n\t\t// single-process outcome for all three - \"exits with status 1\", \"does\n\t\t// not retry\" - which under the usual cause (a port conflict) is wrong\n\t\t// twice: the acceptor primary SIGKILLs itself, and reuseport RETRIES.\n\t\texpect(entry.consequence).not.toMatch(/^The process never becomes ready and exits with status 1\\.$/);\n\t\texpect(entry.consequence).toMatch(/status 1/);\n\t\texpect(entry.consequence).toMatch(/SIGKILL/);\n\t\texpect(entry.automaticRecovery).not.toMatch(/does not retry/);\n\t\texpect(entry.automaticRecovery).toMatch(/respawns the failed worker/);\n\t\texpect(entry.automaticRecovery).toContain('ADAPTER-ERR-WORKER-RESTART-LIMIT');\n\t\t// The cross-referenced entry must own the outcome being handed off to.\n\t\tconst limit = ADAPTER_ERROR_REGISTRY.find((e) => e.id === ADAPTER_ERROR_IDS.WORKER_RESTART_LIMIT);\n\t\texpect(limit.consequence).toMatch(/primary exits/i);\n\t});\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n\tit('acceptor: the primary emits the indexed line and dies without ever serving', async () => {\n\t\texpect(built, 'fixture build must succeed').toBe(true);\n\t\theld = await occupyPort();\n\t\t// The acceptor binds only after a worker has registered, so at the\n\t\t// moment of failure live workers preclude a clean exit and the primary\n\t\t// takes itself down hard. What is assertable across platforms: the\n\t\t// indexed diagnostic reaches the console, the serving line never\n\t\t// appears, and the process dies unsuccessfully rather than exiting 0.\n\t\tconst sawLine = (s) => s.includes(entry.messagePrefix);\n\t\tconst { out, code, signal, exited } = await boot(\n\t\t\t{ CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' },\n\t\t\t() => false,\n\t\t\t25000\n\t\t);\n\t\texpect(sawLine(out), `expected the indexed diagnostic.\\n--- output ---\\n${out}`).toBe(true);\n\t\texpect(out).not.toContain('Acceptor listening');\n\t\texpect(exited, 'the primary must die rather than idle').toBe(true);\n\t\tif (process.platform === 'win32') {\n\t\t\t// Windows emulates signal death as a non-zero exit code.\n\t\t\texpect(code).not.toBe(0);\n\t\t\texpect(code).not.toBe(null);\n\t\t} else {\n\t\t\t// The entry's own claim, verbatim: with live workers the primary is\n\t\t\t// delivered as a self-SIGKILL rather than an exit status.\n\t\t\texpect(signal).toBe('SIGKILL');\n\t\t}\n\t}, 40000);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/error-registry-metrics-cluster.test.js"
+	},
+	{
+		"file": "test/error-registry-posture-socket-error.test.js"
+	},
+	{
+		"file": "test/error-registry-posture-upgrade.test.js"
+	},
+	{
+		"file": "test/error-registry-server-config.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit('an unknown CLUSTER_MODE exits 1 with the indexed line before any worker spawns', async () => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'bogus'\n\t\t});\n\t\texpect(code, `CLUSTER_MODE=bogus must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('[ADAPTER-ERR-CLUSTER-CONFIG-MODE]');\n\t\t// The printed line is the registry's composition for this value - the\n\t\t// prefix, the offending token, and the two accepted modes.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.CLUSTER_CONFIG_MODE, \"bogus'. Use 'reuseport' or 'acceptor'.\")\n\t\t);\n\t\t// Pre-spawn: the primary never announced a fleet.\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n\tit.each(['bogus', ''])('a cipher policy of %j exits 1 with the indexed line before the primary hook runs', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tSSL_CIPHER_POLICY: policy,\n\t\t\tSLOW_PRIMARY_INIT_MS: '1'\n\t\t});\n\t\texpect(code, `SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\t// Refused without TLS configured, and named as the operator sets it.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('__PRIMARY_INIT_HOLDING__');\n\t\texpect(output).not.toContain('Primary thread starting');\n\t\texpect(entryFor(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY).severity).toBe('fatal');\n\t}, 120000);\n\n\t// The primary hook is handed the environment the workers inherit, so a\n\t// value it writes is judged too, before any worker spawns.\n\tit.each(['bogus', ''])('a cipher policy of %j written by the primary hook exits 1 with the indexed line before any worker spawns', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tPRIMARY_INIT_CIPHER_POLICY: policy\n\t\t});\n\t\texpect(code, `a hook writing SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('__PRIMARY_INIT_POLICY_SET__');\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n\n\tit.each(['bogus', ''])('a single-process server refuses a cipher policy of %j with the same indexed line before it loads the app', async (policy) => {\n\t\tconst { code, output } = await refusalOf(builtEntry, { SSL_CIPHER_POLICY: policy });\n\t\texpect(code, `single-process SSL_CIPHER_POLICY=${policy} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(ADAPTER_ERROR_IDS.TLS_CIPHER_POLICY, `SSL_CIPHER_POLICY='${policy}'. Use 'aead' or 'compatibility'.`)\n\t\t);\n\t\texpect(output).not.toContain('Listening on');\n\t}, 120000);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'acceptor'\n",
+				"ours": "\t\t\tCLUSTER_WORKERS: '1'\n"
+			},
+			{
+				"lead": "\ndescribeNonLinuxUWS('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT', () => {\n\tconst builtEntry = path.join(fixtureDir, variantOut('default'), 'index.js');\n\n\tbeforeAll(() => {\n\t\texpect(buildFixtureOnce()).toBe(true);\n\t}, 400000);\n\n\tafterEach(killChild);\n\n\tit('requesting reuseport on a platform that cannot do it exits 1 with the indexed line and its shortlink', async () => {\n\t\tconst entry = entryFor('ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT');\n\t\tconst { code, output } = await refusalOf(builtEntry, {\n\t\t\tCLUSTER_WORKERS: '1',\n\t\t\tCLUSTER_MODE: 'reuseport'\n\t\t});\n\t\texpect(code, `CLUSTER_MODE=reuseport on ${process.platform} must exit 1: ${output.slice(0, 400)}`).toBe(1);\n\t\texpect(output).toContain('[ADAPTER-ERR-CLUSTER-CONFIG-REUSEPORT]');\n\t\t// The composed line names the platform that cannot do it, tells the\n\t\t// operator the way back to the default, and carries the entry's link.\n\t\texpect(output).toContain(\n\t\t\tadapterConsoleLine(\n\t\t\t\tADAPTER_ERROR_IDS.CLUSTER_CONFIG_REUSEPORT,\n\t\t\t\t`${process.platform}). Remove CLUSTER_MODE to use the default acceptor mode.`\n\t\t\t)\n\t\t);\n\t\texpect(output).toContain(' See: ' + entry.link);\n\t\texpect(output).not.toContain('Primary thread starting');\n\t}, 120000);\n});\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/error-registry-tls-skip.test.js"
+	},
+	{
+		"file": "test/event-equivalence.test.js"
+	},
+	{
+		"file": "test/fatal.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\texpect(err.message).toBe('adapter-uws fatal: test.fatal-context');\n",
+				"ours": "\t\t\texpect(err.message).toBe('adapter-ws fatal: test.fatal-context');\n"
+			}
+		]
+	},
+	{
+		"file": "test/fd-limit-fallback.test.js"
+	},
+	{
+		"file": "test/fd-limit-real.test.js"
+	},
+	{
+		"file": "test/fetch-proxy-real.test.js",
+		"adaptations": [
+			{
+				"lead": "it('executes the documented proxy endpoint unchanged', () => {\n\tconst guide = readFileSync(new URL('../docs/proxy-responses.md', import.meta.url), 'utf8');\n\tconst recipe = guide.match(/```js\\r?\\n([\\s\\S]+?)\\r?\\n```/)[1];\n\tconst endpoint = readFileSync(new URL('./fixture/src/routes/fetch-proxy/+server.js', import.meta.url), 'utf8');\n\texpect(endpoint.trim().replaceAll('\\r\\n', '\\n')).toBe(recipe.replaceAll('\\r\\n', '\\n'));\n});\n\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/fixture-build.test.js"
+	},
+	{
+		"file": "test/game-cluster-policy-real.test.js",
+		"adaptations": [
+			{
+				"lead": "try { require.resolve('uWebSockets.js'); } catch { hasUws = false; }\n",
+				"ours": "try { require.resolve('ws'); } catch { hasUws = false; }\n"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_MODE: 'acceptor',\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\tif (output.includes('Acceptor listening')) resolve(true);\n",
+				"ours": "\t\t\t\tif ((output.match(/Worker thread \\d+ listening/g) ?? []).length >= 1) resolve(true);\n"
+			}
+		]
+	},
+	{
+		"file": "test/held-provenance-real.test.js"
+	},
+	{
+		"file": "test/held-subscribe-provenance.test.js"
+	},
+	{
+		"file": "test/hello-caps-real.test.js"
+	},
+	{
+		"file": "test/helpers/cross-upgrade-child.mjs"
+	},
+	{
+		"file": "test/helpers/fd-runtime-child.mjs"
+	},
+	{
+		"file": "test/helpers/memory-wall-runtime-child.mjs"
+	},
+	{
+		"file": "test/helpers/presence-client-worker.js"
+	},
+	{
+		"file": "test/hlc.test.js"
+	},
+	{
+		"file": "test/identity-revocation-real.test.js"
+	},
+	{
+		"file": "test/init-shutdown-hooks.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/lease-client.test.js"
+	},
+	{
+		"file": "test/lease-regrant-real.test.js"
+	},
+	{
+		"file": "test/lease-saturation-real.test.js"
+	},
+	{
+		"file": "test/lifecycle-events-real.test.js"
+	},
+	{
+		"file": "test/memory-wall-runtime-real.test.js"
+	},
+	{
+		"file": "test/message-admission-wiring.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/metric-profile.test.js"
+	},
+	{
+		"file": "test/metrics-binding-parity-real.test.js"
+	},
+	{
+		"file": "test/metrics-fast-path.test.js"
+	},
+	{
+		"file": "test/metrics-shared-registry.test.js"
+	},
+	{
+		"file": "test/metrics-snapshot-real.test.js"
+	},
+	{
+		"file": "test/mirror-option-types.test.js"
+	},
+	{
+		"file": "test/observer-closed-socket.test.js"
+	},
+	{
+		"file": "test/observer-lane-security.test.js"
+	},
+	{
+		"file": "test/operational-event-hardening.test.js"
+	},
+	{
+		"file": "test/options-asterisk-target.test.js"
+	},
+	{
+		"file": "test/platform-payload-bufferedamount.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/platform-ready.test.js"
+	},
+	{
+		"file": "test/platform-subscribe.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/plugin-owned-topics-real.test.js"
+	},
+	{
+		"file": "test/posture-export-cluster-real.test.js",
+		"adaptations": [
+			{
+				"lead": "try { require.resolve('uWebSockets.js'); } catch { hasUws = false; }\n",
+				"ours": "try { require.resolve('ws'); } catch { hasUws = false; }\n"
+			},
+			{
+				"lead": "\t\t\tCLUSTER_MODE: 'acceptor',\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\tif (output.includes('Acceptor listening')) resolve(true);\n",
+				"ours": "\t\t\t\tif ((output.match(/Worker thread \\d+ listening/g) ?? []).length >= totalWorkers) resolve(true);\n"
+			},
+			{
+				"lead": "\t\t\t\t[...out().matchAll(/Worker thread (\\d+) registered/g)].map((m) => m[1])\n",
+				"ours": "\t\t\t\t[...out().matchAll(/Worker thread (\\d+) listening/g)].map((m) => m[1])\n"
+			}
+		]
+	},
+	{
+		"file": "test/pressure-calibration-real.test.js"
+	},
+	{
+		"file": "test/pressure-sampler-emfile.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('preserves safe memoryMB on EMFILE, tracks external-memory growth into cgroup MEMORY pressure, rate-limits diagnostics, and recovers cleanly', () => {\n\t\tvi.useFakeTimers();\n\t\tinstallFakeRuntimeClock();\n\t\tconst events = [];\n\t\tsetOperationalEventSink((record) => { events.push(record); });\n\n\t\twallFixture.limit = String(200 * MIB);\n\t\tlet mode = 'baseline';\n\t\tvi.spyOn(process, 'memoryUsage').mockImplementation(() => {\n\t\t\tif (mode === 'emfile') throw emfileError();\n\t\t\tif (mode === 'recovered') {\n\t\t\t\treturn { rss: 96 * MIB, heapUsed: 24 * MIB, heapTotal: 32 * MIB, external: MIB, arrayBuffers: 0 };\n\t\t\t}\n\t\t\treturn { rss: 120 * MIB, heapUsed: 30 * MIB, heapTotal: 40 * MIB, external: 2 * MIB, arrayBuffers: 0 };\n\t\t});\n\n\t\tlet heapStats = {\n\t\t\theap_size_limit: 512 * MIB,\n\t\t\tused_heap_size: 40 * MIB,\n\t\t\ttotal_heap_size: 64 * MIB,\n\t\t\texternal_memory: 2 * MIB\n\t\t};\n\t\tvi.spyOn(v8, 'getHeapStatistics').mockImplementation(() => heapStats);\n\n\t\tstartPressureSampling({ sampleIntervalMs: 1000, memoryHeapUsedRatio: 0.8 }, { psi: false, cpuThrottle: false });\n\n\t\tvi.advanceTimersByTime(1000);\n\t\texpect(pressureSnapshot.memoryMB).toBe(120);\n\t\texpect(pressureSnapshot.stale).toBe(false);\n\t\texpect(counters.lastResidentBytes).toBe(120 * MIB);\n\t\texpect(pressureSnapshot.reason).toBe('NONE');\n\t\texpect(events).toHaveLength(0);\n\t\tconst firstSampleAt = pressureSnapshot.sampledAt;\n\n\t\t// Trigger EMFILE on process.memoryUsage() and cgroup reads (as Linux /proc/self/statm does).\n\t\tmode = 'emfile';\n\t\twallFixture.failWith = emfileError();\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(pressureSnapshot.memoryMB).toBe(120);\n\t\texpect(pressureSnapshot.stale).toBe(true);\n\t\texpect(counters.lastResidentBytes).toBe(120 * MIB);\n\t\texpect(counters.lastHeapUsedRatio).toBeCloseTo(0.6, 5);\n\t\texpect(pressureSnapshot.reason).toBe('NONE');\n\t\texpect(pressureSnapshot.sampledAt).toBeGreaterThan(firstSampleAt);\n\t\texpect(events).toHaveLength(1);\n\t\texpect(events[0]).toMatchObject({\n\t\t\tsource: 'svelte-adapter-ws',\n\t\t\tcomponent: 'runtime.pressure',\n\t\t\tevent: 'pressure.sample-failed',\n\t\t\tseverity: 'warn',\n\t\t\tattributes: { phase: 'memory', error: { code: 'EMFILE' } }\n\t\t});\n\n\t\t// Repeated EMFILE ticks inside the 60s throttle window stay quiet and keep safe memoryMB.\n\t\texpect(() => vi.advanceTimersByTime(5000)).not.toThrow();\n\t\texpect(pressureSnapshot.memoryMB).toBe(120);\n\t\texpect(events).toHaveLength(1);\n\n\t\t// External-memory growth during a socket/buffer storm under EMFILE raises memoryMB\n\t\t// above lastGoodMemory.rss (64 MiB committed heap + 110 MiB external = 174 MiB) and\n\t\t// trips cgroup MEMORY pressure (174 / 200 = 0.87 >= 0.80) even while used_heap_size stays low.\n\t\theapStats = { ...heapStats, used_heap_size: 40 * MIB, total_heap_size: 64 * MIB, external_memory: 110 * MIB };\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(pressureSnapshot.memoryMB).toBe(174);\n\t\texpect(counters.lastResidentBytes).toBe(174 * MIB);\n\t\texpect(counters.lastHeapUsedRatio).toBeCloseTo(174 / 200, 5);\n\t\texpect(pressureSnapshot.reason).toBe('MEMORY');\n\t\texpect(events).toHaveLength(1);\n\n\t\t// After the 60s throttle window elapses, one more diagnostic is emitted.\n\t\texpect(() => vi.advanceTimersByTime(54_000)).not.toThrow();\n\t\texpect(events).toHaveLength(2);\n\n\t\t// Once descriptors recover, live process.memoryUsage() readings resume cleanly.\n\t\tmode = 'recovered';\n\t\twallFixture.failWith = null;\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(pressureSnapshot.memoryMB).toBe(96);\n\t\texpect(pressureSnapshot.stale).toBe(false);\n\t\texpect(counters.lastResidentBytes).toBe(96 * MIB);\n\t\texpect(pressureSnapshot.reason).toBe('NONE');\n\t\texpect(events).toHaveLength(2);\n\t});\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tit('rate-limits memory and tick phases independently on monotonic time and contains clock errors', () => {\n\t\tvi.useFakeTimers();\n\t\tlet wallMs = 1_700_000_000_000;\n\t\tlet monoMs = 10_000;\n\t\tlet throwClock = false;\n\t\tsetRuntimeEnv({\n\t\t\tclock: {\n\t\t\t\tnow: () => wallMs,\n\t\t\t\tmonotonic: () => {\n\t\t\t\t\tif (throwClock) throw new Error('monotonic clock unavailable');\n\t\t\t\t\treturn monoMs;\n\t\t\t\t}\n\t\t\t}\n\t\t});\n\n\t\tconst events = [];\n\t\tsetOperationalEventSink((record) => { events.push(record); });\n\n\t\tvi.spyOn(process, 'memoryUsage').mockImplementation(() => { throw emfileError(); });\n\t\tvi.spyOn(v8, 'getHeapStatistics').mockReturnValue({\n\t\t\theap_size_limit: 512 * MIB,\n\t\t\tused_heap_size: 16 * MIB,\n\t\t\ttotal_heap_size: 24 * MIB,\n\t\t\texternal_memory: 0\n\t\t});\n\n\t\tlet hookCalls = 0;\n\t\tcounters.metricsSampleHook = () => {\n\t\t\thookCalls++;\n\t\t\tthrow new Error('transient metrics fault');\n\t\t};\n\n\t\tstartPressureSampling({ sampleIntervalMs: 1000 }, { psi: false, cpuThrottle: false });\n\n\t\t// Tick 1: BOTH phase=memory and phase=tick emit without starving each other.\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(hookCalls).toBe(1);\n\t\texpect(events.map((e) => e.attributes.phase)).toEqual(['memory', 'tick']);\n\n\t\t// Tick 2: within 60s monotonic window, both phases stay throttled.\n\t\tmonoMs += 1000;\n\t\twallMs += 1000;\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(hookCalls).toBe(2);\n\t\texpect(events).toHaveLength(2);\n\n\t\t// Tick 3: wall clock steps BACKWARD by 2 minutes (NTP step), while monotonic time\n\t\t// advances past the 60s window; both phases emit again on schedule.\n\t\twallMs -= 120_000;\n\t\tmonoMs += 60_000;\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(hookCalls).toBe(3);\n\t\texpect(events.map((e) => e.attributes.phase)).toEqual(['memory', 'tick', 'memory', 'tick']);\n\n\t\t// Tick 4: even if the monotonic clock seam throws inside the error reporter\n\t\t// (and samplePressure), nothing escapes the 1 Hz interval callback.\n\t\tthrowClock = true;\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\n\t\t// Tick 5: once the clock recovers, the 1 Hz interval is still alive and resumes.\n\t\tthrowClock = false;\n\t\tmonoMs += 60_000;\n\t\texpect(() => vi.advanceTimersByTime(1000)).not.toThrow();\n\t\texpect(hookCalls).toBe(4);\n\t\texpect(events.map((e) => e.attributes.phase)).toEqual(['memory', 'tick', 'memory', 'tick', 'memory', 'tick']);\n\t});\n\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/pressure-sampler-isolation.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('the grant path consults exactly the signals calibrated above', async () => {\n\t\tconst { state, metrics } = await builtModules();\n\t\tconst wire = await import(pathToFileURL(path.join(builtDir, '..', 'wire.js')).href);\n\t\tconst consulted = [...consultedReadings(wire.leaseGrantSize)].sort();\n\t\t// `base` and `floor` are window knobs, not produced signals; the other\n\t\t// two are the signals whose calibrations are pinned above. A NEW name\n\t\t// in this list is a new consumer of a produced signal, and it owes two\n\t\t// pins before it lands here: a calibration pair in this file (window\n\t\t// engagement against the threshold the same signal fires at, both read\n\t\t// from the shipped surfaces), and - if the signal's producer already\n\t\t// feeds another threshold - a shared-basis case on a live worker in\n\t\t// test/pressure-calibration-real.test.js.\n\t\texpect(consulted, 'the sizer consults a reading whose calibration is pinned nowhere')\n\t\t\t.toEqual(['base', 'floor', 'heapRatio', 'subscriberRatio']);\n\t\t// And both discovered gates are live, so the discovery above cannot be\n\t\t// satisfied by dead code: each narrows the window on its own.\n\t\tconst base = wire.leaseGrantSize({ heapRatio: 0, subscriberRatio: 0 });\n\t\texpect(wire.leaseGrantSize({ heapRatio: 0.99, subscriberRatio: 0 }),\n\t\t\t'the heap reading no longer narrows the window').toBeLessThan(base);\n\t\texpect(wire.leaseGrantSize({ heapRatio: 0, subscriberRatio: 1e6 }),\n\t\t\t'the subscriber reading no longer narrows the window').toBeLessThan(base);\n\t\t// The wrapper is a consumer surface of its own: it chooses which live\n\t\t// state feeds the sizer, and a gate added THERE - reading a counter\n\t\t// and adjusting the count after the sizer returned - would never touch\n\t\t// the parameter the discovery above watches. Scan the state it reads,\n\t\t// against EVERY export of the state module rather than a hand-kept\n\t\t// pair of names: the wrapper's module already imports other produced\n\t\t// surfaces (the pressure snapshot among them), and a gate spelled off\n\t\t// one of those must land in this net too. Require every mention to\n\t\t// carry a member: an alias (`const c = counters`) or a destructuring\n\t\t// (`const { x } = counters`) is a bare mention, and failing on those\n\t\t// is what keeps the scan spelling-proof. A read routed through a\n\t\t// helper the wrapper calls is beyond this scan's reach - the residual\n\t\t// the block comment above names.\n\t\tconst surfaces = Object.keys(state).sort((a, b) => b.length - a.length);\n\t\tconst mention = new RegExp('\\\\b(' + surfaces.join('|') + ')\\\\b(?:\\\\.([A-Za-z_$][\\\\w$]*))?', 'g');\n\t\tconst stateReads = new Set();\n\t\tconst bareMentions = [];\n\t\tfor (const m of String(metrics.grantSizeFor).matchAll(mention)) {\n\t\t\tif (m[2] === undefined) bareMentions.push(m[1]);\n\t\t\telse stateReads.add(m[1] + '.' + m[2]);\n\t\t}\n\t\texpect(bareMentions,\n\t\t\t'the wrapper mentions live state without a member - an alias or destructuring this scan cannot follow')\n\t\t\t.toEqual([]);\n\t\texpect([...stateReads].sort(), 'the grant path reads live state no calibration case covers')\n\t\t\t.toEqual(['counters.excessSubscriptions', 'counters.lastHeapUsedRatio', 'counters.totalSubscriptions', 'wsConnections.size']);\n\t});\n\n\tit('caps per-connection subscription excess in grantSizeFor while narrowing the heavy connection itself', async () => {\n\t\tconst { state, metrics } = await builtModules();\n\t\tconst { WS_SUBSCRIPTIONS } = await import(pathToFileURL(path.join(builtDir, '..', 'utils.js')).href);\n\t\tconst prevSubs = state.counters.totalSubscriptions;\n\t\tconst prevExcess = state.counters.excessSubscriptions;\n\t\tconst prevHeap = state.counters.lastHeapUsedRatio;\n\t\tconst added = [];\n\t\ttry {\n\t\t\tstate.counters.lastHeapUsedRatio = 0;\n\t\t\t// 100 live connections: 99 healthy with 5 subscriptions each, 1 heavy outlier at 65,536.\n\t\t\tfor (let i = 0; i < 100; i++) {\n\t\t\t\tconst fake = { id: i };\n\t\t\t\tstate.wsConnections.add(fake);\n\t\t\t\tadded.push(fake);\n\t\t\t}\n\t\t\tstate.counters.totalSubscriptions = 99 * 5 + 65536;\n\t\t\tstate.counters.excessSubscriptions = 65536 - 100;\n\t\t\tconst healthyWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: new Set(['a', 'b', 'c', 'd', 'e']) }) };\n\t\t\tconst heavySet = new Set();\n\t\t\tfor (let i = 0; i < 500; i++) heavySet.add('t-' + i);\n\t\t\tconst heavyWs = { getUserData: () => ({ [WS_SUBSCRIPTIONS]: heavySet }) };\n\t\t\t// Healthy peer keeps the full 256-permit window instead of collapsing to 13.\n\t\t\texpect(metrics.grantSizeFor(healthyWs).count).toBe(256);\n\t\t\t// The heavy subscriber itself is still narrowed against its own subscription count.\n\t\t\texpect(metrics.grantSizeFor(heavyWs).count).toBeLessThan(256);\n\t\t} finally {\n\t\t\tfor (const fake of added) state.wsConnections.delete(fake);\n\t\t\tstate.counters.totalSubscriptions = prevSubs;\n\t\t\tstate.counters.excessSubscriptions = prevExcess;\n\t\t\tstate.counters.lastHeapUsedRatio = prevHeap;\n\t\t}\n\t});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n\tit('a throttle reading is the fraction of its own window, engaging exactly at the shipped default', async () => {\n\t\tconst { state, metrics, os } = await kernelModules();\n\t\tconst t = metrics.resolvePressureThresholds(undefined);\n\t\texpect(typeof t.cpuThrottledRatio, 'the throttle threshold must be a live number to calibrate against').toBe('number');\n\n\t\t// v1 nanoseconds normalize to microseconds in the shipped parser.\n\t\texpect(os.parseCpuStat('nr_periods 9\\nnr_throttled 4\\nthrottled_time 250000000\\n'),\n\t\t\t'the v1 nanosecond field must normalize to microseconds')\n\t\t\t.toEqual({ nrThrottled: 4, throttledUsec: 250000 });\n\n\t\t// Baseline and cap on the shipped sampler alone: the first read\n\t\t// establishes the delta baseline, and a delta past the window caps.\n\t\tlet n = 0;\n\t\tconst capSampler = os.createOsPressureSampler(serviceIo({\n\t\t\treadFile: (p) => p === '/sys/fs/cgroup/service/cpu.stat'\n\t\t\t\t? `nr_throttled ${n + 1}\\nthrottled_usec ${(n++) * 10 ** 9}\\n` : enoent(p)\n\t\t}));\n\t\texpect(capSampler.sample(100).cpuThrottle, 'the first read must be a baseline, not a spike')\n\t\t\t.toEqual({ throttledRatio: 0, nrThrottledDelta: 0 });\n\t\texpect(capSampler.sample(100).cpuThrottle.throttledRatio, 'a delta past the window must cap at 1').toBe(1);\n\n\t\t// The DELTA half of the basis, which the running chain below cannot\n\t\t// see: at its observed tick the cumulative count and the per-window\n\t\t// delta coincide by construction. Constant increments separate them -\n\t\t// a sampler dividing the cumulative count reads double on sample 3.\n\t\tlet k = 0;\n\t\tconst deltaSampler = os.createOsPressureSampler(serviceIo({\n\t\t\treadFile: (p) => p === '/sys/fs/cgroup/service/cpu.stat'\n\t\t\t\t? `nr_throttled ${k}\\nthrottled_usec ${(k++) * 25000}\\n` : enoent(p)\n\t\t}));\n\t\texpect(deltaSampler.sample(100).cpuThrottle.throttledRatio).toBe(0);\n\t\texpect(deltaSampler.sample(100).cpuThrottle.throttledRatio).toBeCloseTo(0.25, 10);\n\t\texpect(deltaSampler.sample(100).cpuThrottle.throttledRatio,\n\t\t\t'the ratio must divide the per-window delta, not the cumulative count').toBeCloseTo(0.25, 10);\n\n\t\t// The RUNNING chain: a constant per-tick delta derived from the\n\t\t// shipped default, so every measured window lands exactly on the\n\t\t// threshold - then one step below. Constant per-tick growth keeps the\n\t\t// ratio independent of which tick is observed.\n\t\tconst W = 100;\n\t\tconst run = async (usecPerTick) => {\n\t\t\tlet reads = 0;\n\t\t\t// The snapshot field survives a stop, so without this the wait\n\t\t\t// below could exit on the PREVIOUS run's reading.\n\t\t\tstate.pressureSnapshot.cpuThrottle = null;\n\t\t\t// Undriven signals disabled for the same host-injection reason as\n\t\t\t// the PSI case: MEMORY outranks CPU_QUOTA in the reason fold.\n\t\t\tmetrics.startPressureSampling({\n\t\t\t\tsampleIntervalMs: W,\n\t\t\t\tmemoryHeapUsedRatio: false,\n\t\t\t\tpublishRatePerSec: false,\n\t\t\t\tsubscriberRatio: false,\n\t\t\t\ttopicPublishRatePerSec: false,\n\t\t\t\ttopicPublishBytesPerSec: false\n\t\t\t}, serviceIo({\n\t\t\t\tpsi: false, cpuThrottle: true,\n\t\t\t\treadFile: (p) => p === '/sys/fs/cgroup/service/cpu.stat'\n\t\t\t\t\t? `nr_throttled ${reads}\\nthrottled_usec ${(reads++) * usecPerTick}\\n` : enoent(p)\n\t\t\t}));\n\t\t\tconst deadline = Date.now() + 5000;\n\t\t\twhile ((state.pressureSnapshot.cpuThrottle?.throttledRatio ?? 0) === 0 && Date.now() < deadline) await sleep(20);\n\t\t\tconst seen = {\n\t\t\t\tratio: state.pressureSnapshot.cpuThrottle?.throttledRatio,\n\t\t\t\treason: state.counters.lastBasePressureReason\n\t\t\t};\n\t\t\tmetrics.stopPressureSampling();\n\t\t\treturn seen;\n\t\t};\n\t\tconst step = Math.round(t.cpuThrottledRatio * W * 1000);\n\t\tconst at = await run(step);\n\t\texpect(at.ratio, 'the ratio is not the per-window delta over the window the sampler names')\n\t\t\t.toBeCloseTo(t.cpuThrottledRatio, 10);\n\t\texpect(at.reason, 'a worker throttled exactly at the default must engage').toBe('CPU_QUOTA');\n\t\tconst below = await run(step - 1000);\n\t\texpect(below.ratio).toBeCloseTo((step - 1000) / (W * 1000), 10);\n\t\texpect(below.reason, 'a worker throttled below the default must stay quiet').toBe('NONE');\n\t}, 30000);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/projection-denylist.test.js"
+	},
+	{
+		"file": "test/proxy-warning-prefix-real.test.js"
+	},
+	{
+		"file": "test/publish-batch-entry-seq-real.test.js"
+	},
+	{
+		"file": "test/publish-batch-exclude-mirror.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/publish-batch-exclude-real.test.js"
+	},
+	{
+		"file": "test/publish-batched-o1.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit('performs zero wsConnections walks in the built production handler when all sockets advertise batch', async () => {\n\t\texpect(buildFixtureOnce('default')).toBe(true);\n\t\tconst port = await freePort();\n\t\tconst buildDir = path.join(fixtureDir, 'build');\n\t\tconst channel = new MessageChannel();\n\t\tcontrol = channel.port1;\n\n\t\tconst env = { ...process.env };\n\t\tfor (const name of EVAL_TIME_ENV) delete env[name];\n\t\tworker = new Worker(REAL_WORKER_SCRIPT, {\n\t\t\teval: true,\n\t\t\tenv,\n\t\t\tworkerData: { port, buildDir, control: channel.port2 },\n\t\t\ttransferList: [channel.port2]\n\t\t});\n\n\t\tawait new Promise((resolve, reject) => {\n\t\t\tconst onBoot = (msg) => {\n\t\t\t\tif (msg?.type === 'ready') { control.off('message', onBoot); resolve(); }\n\t\t\t\telse if (msg?.type === 'boot-error') { control.off('message', onBoot); reject(new Error(msg.error)); }\n\t\t\t};\n\t\t\tcontrol.on('message', onBoot);\n\t\t\tworker.once('error', reject);\n\t\t});\n\n\t\tlet rpcId = 1;\n\t\tconst rpc = (cmd, params = {}) => new Promise((resolve, reject) => {\n\t\t\tconst id = rpcId++;\n\t\t\tconst onReply = (msg) => {\n\t\t\t\tif (msg?.id !== id) return;\n\t\t\t\tcontrol.off('message', onReply);\n\t\t\t\tif (msg.ok) resolve(msg);\n\t\t\t\telse reject(new Error(msg.error || 'rpc failed'));\n\t\t\t};\n\t\t\tcontrol.on('message', onReply);\n\t\t\tcontrol.postMessage({ id, cmd, ...params });\n\t\t});\n\n\t\tconst wsUrl = `ws://127.0.0.1:${port}/ws`;\n\t\tconst c1 = await connectClient(wsUrl, { caps: ['batch'], topics: ['prod:fast'] });\n\t\tconst c2 = await connectClient(wsUrl, { caps: ['batch'], topics: ['prod:fast'] });\n\t\tconst c3 = await connectClient(wsUrl, { caps: ['batch'], topics: ['prod:other'] });\n\t\tclients.push(c1, c2, c3);\n\n\t\tconst fastRes = await rpc('publishBatched', {\n\t\t\tmessages: [\n\t\t\t\t{ topic: 'prod:fast', event: 'tick', data: { n: 1 } },\n\t\t\t\t{ topic: 'prod:fast', event: 'tick', data: { n: 2 } }\n\t\t\t]\n\t\t});\n\t\texpect(fastRes.connections).toBe(3);\n\t\texpect(fastRes.walks).toBe(0);\n\t\texpect(fastRes.userDataReads).toBe(0);\n\n\t\tawait until(() => c1.frames.messages.length === 1 && c2.frames.messages.length === 1, 'built runtime batch frames');\n\t\texpect(c1.frames.messages[0].type).toBe('batch');\n\t\texpect(c1.frames.messages[0].events.map((e) => e.data.n)).toEqual([1, 2]);\n\t\texpect(c2.frames.messages[0].events.map((e) => e.data.n)).toEqual([1, 2]);\n\t\texpect(c3.frames.messages).toHaveLength(0);\n\n\t\t// Connecting one legacy peer without 'batch' must trigger fallback cleanly.\n\t\tconst legacy = await connectClient(wsUrl, { caps: null, topics: ['prod:fast'] });\n\t\tclients.push(legacy);\n\n\t\tconst fallbackRes = await rpc('publishBatched', {\n\t\t\tmessages: [\n\t\t\t\t{ topic: 'prod:fast', event: 'tick', data: { n: 3 } },\n\t\t\t\t{ topic: 'prod:fast', event: 'tick', data: { n: 4 } }\n\t\t\t]\n\t\t});\n\t\t// Fallback consults only the logical subscribers to this topic.\n\t\texpect(fallbackRes.walks).toBe(0);\n\t\texpect(fallbackRes.userDataReads).toBeGreaterThan(0);\n\n\t\tawait until(() => legacy.frames.messages.length === 2, 'legacy per-event fallback frames');\n\t\texpect(legacy.frames.messages.every((m) => m.type !== 'batch')).toBe(true);\n\t\texpect(legacy.frames.messages.map((m) => m.data.n)).toEqual([3, 4]);\n\t\texpect(c3.frames.messages).toHaveLength(0);\n\t}, REAL_TEST_BUDGET_MS);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/publish-batched.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/publish-seq-refusal-order-real.test.js"
+	},
+	{
+		"file": "test/rate-limit-key.test.js"
+	},
+	{
+		"file": "test/real-runtime-budgets.test.js"
+	},
+	{
+		"file": "test/reconnect-dispersal.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/recover-regrant-real.test.js"
+	},
+	{
+		"file": "test/relay-marker-real.test.js"
+	},
+	{
+		"file": "test/relay-oracle.test.js"
+	},
+	{
+		"file": "test/relay-receive-real.test.js"
+	},
+	{
+		"file": "test/replay-json-form.test.js"
+	},
+	{
+		"file": "test/replay-reconnect-real.test.js"
+	},
+	{
+		"file": "test/replay-two-servers-real.test.js"
+	},
+	{
+		"file": "test/request-closed-real.test.js"
+	},
+	{
+		"file": "test/request-id.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/request-target.test.js"
+	},
+	{
+		"file": "test/request.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/response-readiness-native.test.js"
+	},
+	{
+		"file": "test/resume-barrier.test.js"
+	},
+	{
+		"file": "test/resume-hook-throws-real.test.js"
+	},
+	{
+		"file": "test/resume.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/revocation-during-authorization.test.js"
+	},
+	{
+		"file": "test/root-doc-placement.test.js"
+	},
+	{
+		"file": "test/runtime.test.js"
+	},
+	{
+		"file": "test/send-result-real.test.js"
+	},
+	{
+		"file": "test/seq-bound.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/seq-wire.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/server-join-denial-real.test.js"
+	},
+	{
+		"file": "test/shared-cohort-perf.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('caches the two-cohort entry in sharedTopics and skips native app.publish on empty JSON cohorts even when envelope is materialized', async () => {\n\t\tconst topic = 'perf:empty-json-cohort';\n\t\tconst codec = {\n\t\t\tcapability: CAP,\n\t\t\tschemaVersion: 1,\n\t\t\tshared: true,\n\t\t\tencode: (_event, data) => Uint8Array.of(data.n & 0xff)\n\t\t};\n\n\t\tconst binClient = await connectRealClient(server.wsUrl);\n\t\tclients.push(binClient);\n\t\tconst binFrames = [];\n\t\tbinClient.ws.on('message', (bytes, isBinary) => {\n\t\t\tif (!isBinary) return;\n\t\t\tconst parsed = parseBinaryFrame(new Uint8Array(bytes));\n\t\t\tif (parsed) binFrames.push(parsed);\n\t\t});\n\t\texpect(await binClient.waitFor((f) => f?.type === 'welcome', 2000)).not.toBeNull();\n\t\tbinClient.send({ type: 'hello', caps: [CAP] });\n\t\tbinClient.send({ type: 'subscribe', topic, ref: 1 });\n\t\texpect(await binClient.waitFor((f) => f?.type === 'subscribed' && f.ref === 1, 2000)).not.toBeNull();\n\n\t\tconst publishSpy = vi.spyOn(config.app, 'publish');\n\t\tconst outcomes = [];\n\t\tstate.counters.publishOutcomeHook = (delivered) => outcomes.push(delivered);\n\n\t\t// 1. First promotion publish: envelope was materialized before promotion walk,\n\t\t//    yet every subscriber joined the binary cohort (sharedJsonCohortRefs === 0).\n\t\tpublishSpy.mockClear();\n\t\toutcomes.length = 0;\n\t\texpect(platformMod.platform.publishWire(topic, 'tick', { n: 1 }, codec, { relay: false })).toBe(true);\n\t\tconst cached = state.sharedTopics.get(topic);\n\t\texpect(cached).toEqual(cohort.createSharedTopicEntry(topic, CAP));\n\t\tconst firstTopics = publishSpy.mock.calls.map((c) => c[0]);\n\t\texpect(firstTopics).toContain(cached.bin);\n\t\texpect(firstTopics).not.toContain(cached.json);\n\t\texpect(outcomes).toEqual([true, false]);\n\n\t\t// 2. Active resume buffer forces envelope materialization: resume buffer gets\n\t\t//    the JSON envelope, binary cohort publishes, JSON app.publish is still skipped,\n\t\t//    and publishOutcomeHook(false) is still reported.\n\t\tconst resumeBuf = { ws: {}, frames: [], overflow: false };\n\t\tconst bufSet = new Set([resumeBuf]);\n\t\tstate.resumeBuffers.set(topic, bufSet);\n\t\tpublishSpy.mockClear();\n\t\toutcomes.length = 0;\n\t\ttry {\n\t\t\texpect(platformMod.platform.publishWire(topic, 'tick', { n: 2 }, codec, { relay: false })).toBe(true);\n\t\t} finally {\n\t\t\tstate.resumeBuffers.delete(topic);\n\t\t}\n\t\texpect(resumeBuf.frames).toHaveLength(1);\n\t\texpect(JSON.parse(resumeBuf.frames[0].envelope)).toMatchObject({ topic, event: 'tick', data: { n: 2 } });\n\t\tconst resumeTopics = publishSpy.mock.calls.map((c) => c[0]);\n\t\texpect(resumeTopics).toContain(cached.bin);\n\t\texpect(resumeTopics).not.toContain(cached.json);\n\t\texpect(outcomes).toEqual([true, false]);\n\n\t\t// 3. deliverReceived with wire (relay-receive / preparedBody path) forces envelope\n\t\t//    materialization yet still skips empty JSON cohort app.publish.\n\t\tpublishSpy.mockClear();\n\t\toutcomes.length = 0;\n\t\texpect(platformMod.platform.deliverReceived(topic, 'tick', { n: 3 }, { seq: 10, wire: codec })).toBe(true);\n\t\tconst deliveredTopics = publishSpy.mock.calls.map((c) => c[0]);\n\t\texpect(deliveredTopics).toContain(cached.bin);\n\t\texpect(deliveredTopics).not.toContain(cached.json);\n\t\texpect(outcomes).toEqual([true, false]);\n\n\t\t// Both binary clients share a single native publish even with an active resume buffer.\n\t\tconst secondBinClient = await connectRealClient(server.wsUrl);\n\t\tclients.push(secondBinClient);\n\t\tconst secondBinFrames = [];\n\t\tsecondBinClient.ws.on('message', (bytes, isBinary) => {\n\t\t\tif (!isBinary) return;\n\t\t\tconst parsed = parseBinaryFrame(new Uint8Array(bytes));\n\t\t\tif (parsed) secondBinFrames.push(parsed);\n\t\t});\n\t\texpect(await secondBinClient.waitFor((f) => f?.type === 'welcome', 2000)).not.toBeNull();\n\t\tsecondBinClient.send({ type: 'hello', caps: [CAP] });\n\t\tsecondBinClient.send({ type: 'subscribe', topic, ref: 2 });\n\t\texpect(await secondBinClient.waitFor((f) => f?.type === 'subscribed' && f.ref === 2, 2000)).not.toBeNull();\n\n\t\tconst resumeBuf2 = { ws: {}, frames: [], overflow: false };\n\t\tstate.resumeBuffers.set(topic, new Set([resumeBuf2]));\n\t\tpublishSpy.mockClear();\n\t\toutcomes.length = 0;\n\t\ttry {\n\t\t\texpect(platformMod.platform.publishWire(topic, 'tick', { n: 4 }, codec, { relay: false })).toBe(true);\n\t\t} finally {\n\t\t\tstate.resumeBuffers.delete(topic);\n\t\t}\n\t\texpect(resumeBuf2.frames).toHaveLength(1);\n\t\texpect(publishSpy.mock.calls.map((c) => c[0])).toEqual([cached.bin]);\n\t\texpect(outcomes).toEqual([true, false]);\n\n\t\t// 5. Once a JSON-only client subscribes, app.publish DOES publish to the JSON cohort.\n\t\tconst jsonClient = await connectRealClient(server.wsUrl);\n\t\tclients.push(jsonClient);\n\t\texpect(await jsonClient.waitFor((f) => f?.type === 'welcome', 2000)).not.toBeNull();\n\t\tjsonClient.send({ type: 'subscribe', topic, ref: 3 });\n\t\texpect(await jsonClient.waitFor((f) => f?.type === 'subscribed' && f.ref === 3, 2000)).not.toBeNull();\n\n\t\tpublishSpy.mockClear();\n\t\texpect(platformMod.platform.publishWire(topic, 'tick', { n: 5 }, codec, { relay: false })).toBe(true);\n\t\tconst withJsonTopics = publishSpy.mock.calls.map((c) => c[0]);\n\t\texpect(withJsonTopics).toContain(cached.json);\n\t\texpect(await jsonClient.waitFor((f) => f?.topic === topic && f?.data?.n === 5, 2000)).not.toBeNull();\n\n\t\t// Wait for binary deliveries to confirm end-to-end delivery.\n\t\tconst deadline = Date.now() + 2000;\n\t\twhile ((binFrames.length < 5 || secondBinFrames.length < 2) && Date.now() < deadline) {\n\t\t\tawait new Promise((r) => setTimeout(r, 15));\n\t\t}\n\t\texpect(binFrames.map((f) => f.payload[0])).toEqual([1, 2, 3, 4, 5]);\n\t\texpect(secondBinFrames.map((f) => f.payload[0])).toEqual([4, 5]);\n\t});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n\tit('direct send / walk paths reuse held userData via bumpOutUserData (1 getUserData() per socket)', () => {\n\t\tconst topic = 'perf:userdata-reuse';\n\t\tconst reg = () => state.topicSubscribers.createRegistry();\n\t\tconst sock = makeFakeSocket({ caps: [], subs: [topic], registry: reg });\n\t\tconst wire = { capability: 'perf.wire:1', schemaVersion: 1, encode: () => Uint8Array.of(1) };\n\n\t\tsock.resetGetUserDataCalls();\n\t\texpect(platformMod.platform.sendWire(sock.ws, topic, 'ev', { ok: true }, wire)).toBe(1);\n\t\texpect(sock.getUserDataCalls).toBe(1);\n\n\t\tsock.resetGetUserDataCalls();\n\t\texpect(platformMod.platform.sendWireBatch(sock.ws, topic, 'ev', [{ data: { ok: true } }], wire)).toBe(1);\n\t\texpect(sock.getUserDataCalls).toBe(1);\n\n\t\tsock.resetGetUserDataCalls();\n\t\tconst reqPromise = platformMod.platform.request(sock.ws, 'ask', { q: 1 }, { timeoutMs: 25 });\n\t\texpect(sock.getUserDataCalls).toBe(1);\n\t\treqPromise.catch(() => {});\n\n\t\t// Native JSON fan-out must never walk connections to choose an epoch layout.\n\t\tconst batchSock = makeFakeSocket({ caps: ['batch'], subs: [topic], registry: reg });\n\t\tstate.wsConnections.add(sock.ws);\n\t\tstate.topicSubscribers.attach(sock.ws, sock.ud[WS_SUBSCRIPTIONS]);\n\t\tstate.wsConnections.add(batchSock.ws);\n\t\tstate.topicSubscribers.attach(batchSock.ws, batchSock.ud[WS_SUBSCRIPTIONS]);\n\t\tstate.capCounts.adjust(null, batchSock.ud[WS_CAPS]);\n\t\ttry {\n\t\t\tsock.resetGetUserDataCalls();\n\t\t\tbatchSock.resetGetUserDataCalls();\n\t\t\tconst env = JSON.stringify({ topic, event: 'e', data: 1, seq: 1, epoch: 42 });\n\t\t\tconst publish = vi.spyOn(config.app, 'publish').mockReturnValueOnce(true);\n\t\t\texpect(platformMod.publishJsonFanout(topic, env, false)).toBe(true);\n\t\t\texpect(publish).toHaveBeenCalledOnce();\n\t\t\texpect(publish.mock.calls[0].slice(0, 2)).toEqual([topic, env]);\n\t\t\texpect(sock.getUserDataCalls).toBe(0);\n\t\t\texpect(batchSock.getUserDataCalls).toBe(0);\n\n\t\t\t// signalRelayGaps walk touches ws.getUserData() once per socket.\n\t\t\tconst resyncSock = makeFakeSocket({ caps: [lifecycle.RELAY_RESYNC_CAP], subs: [topic], registry: reg });\n\t\t\tstate.wsConnections.add(resyncSock.ws);\n\t\t\tstate.topicSubscribers.attach(resyncSock.ws, resyncSock.ud[WS_SUBSCRIPTIONS]);\n\t\t\tstate.maxSeenSeq.set(topic, 5);\n\t\t\ttry {\n\t\t\t\tresyncSock.resetGetUserDataCalls();\n\t\t\t\tconst outcomes = lifecycle.signalRelayGaps([{ topic, count: 1 }]);\n\t\t\t\texpect(outcomes.get(topic)?.signalled).toBe(1);\n\t\t\t\texpect(resyncSock.getUserDataCalls).toBe(1);\n\t\t\t} finally {\n\t\t\t\tstate.topicSubscribers.detach(resyncSock.ws);\n\t\t\t\tstate.wsConnections.delete(resyncSock.ws);\n\t\t\t\tstate.maxSeenSeq.delete(topic);\n\t\t\t}\n\t\t} finally {\n\t\t\tstate.capCounts.adjust(batchSock.ud[WS_CAPS], null);\n\t\t\tstate.topicSubscribers.detach(sock.ws);\n\t\t\tstate.topicSubscribers.detach(batchSock.ws);\n\t\t\tstate.wsConnections.delete(sock.ws);\n\t\t\tstate.wsConnections.delete(batchSock.ws);\n\t\t}\n\t});\n\n\tit('guarded assert sites still report invariant violations when triggered', () => {\n\t\tconst topic = 'perf:bad-stats-shape';\n\t\tconst beforeStats = platformMod.platform.assertions.get('topic.stats-shape') ?? 0;\n\t\tstate.topicPublishStats.set(topic, /** @type {any} */ ({ m: 'bad', b: 0, d: 0 }));\n\t\ttry {\n\t\t\texpect(() => egressBudget.chargePublishEgress(topic, null, 1, 0, 10, 10)).toThrow('topic.stats-shape');\n\t\t\texpect(platformMod.platform.assertions.get('topic.stats-shape')).toBe(beforeStats + 1);\n\t\t} finally {\n\t\t\tstate.topicPublishStats.delete(topic);\n\t\t}\n\n\t\tconst beforeRelayTopic = platformMod.platform.assertions.get('relay.batched-topic-type') ?? 0;\n\t\texpect(() => lifecycle.relayPublishBatched(/** @type {any} */ ([{ topic: 123, env: '{}', seq: null }]), false))\n\t\t\t.toThrow('relay.batched-topic-type');\n\t\texpect(platformMod.platform.assertions.get('relay.batched-topic-type')).toBe(beforeRelayTopic + 1);\n\n\t\tconst beforeRelayEnv = platformMod.platform.assertions.get('relay.batched-env-type') ?? 0;\n\t\texpect(() => lifecycle.relayPublishBatched(/** @type {any} */ ([{ topic: 'ok', env: null, seq: null }]), false))\n\t\t\t.toThrow('relay.batched-env-type');\n\t\texpect(platformMod.platform.assertions.get('relay.batched-env-type')).toBe(beforeRelayEnv + 1);\n\t});\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/shared-topic-prefix-cohort.test.js"
+	},
+	{
+		"file": "test/shutdown-accept-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\ndescribe.skipIf(!hasUWS)('a stop of the built server', () => {\n",
+				"ours": "\n// The echo comes back in the chunks it was sent in.\nconst ECHOED = /\\r\\nfo\\r\\n2\\r\\nrm\\r\\n0\\r\\n\\r\\n$/;\n\ndescribe.skipIf(!hasUWS)('a stop of the built server', () => {\n"
+			},
+			{
+				"lead": "\t\t['one process', {}, 'Ready for traffic', 6],\n\t\t// The primary only passes connections on, and does not hear of them.\n\t\t['workers behind an acceptor', { CLUSTER_WORKERS: '1', CLUSTER_MODE: 'acceptor' }, 'Acceptor listening', 1]\n",
+				"ours": "\t\t['one process', {}, 'Ready for traffic', 6]\n"
+			},
+			{
+				"lead": "\t\t['one process', '/ssr-echo', {}, /form$/],\n",
+				"ours": "\t\t['one process', '/ssr-echo', {}, ECHOED],\n"
+			},
+			{
+				"lead": "\t\t...process.platform === 'linux' ? [['workers sharing the port', '/ssr-echo', { CLUSTER_WORKERS: '1' }, /form$/]] : [],\n\t\t['workers behind an acceptor', '/ssr-echo', { CLUSTER_WORKERS: '1', CLUSTER_MODE: 'acceptor' }, /form$/]\n",
+				"ours": "\t\t...process.platform === 'linux' ? [['workers sharing the port', '/ssr-echo', { CLUSTER_WORKERS: '1' }, ECHOED]] : []\n"
+			},
+			{
+				"lead": "\t\t\tsettings.CLUSTER_MODE ? 'Acceptor listening' : 'Ready for traffic');\n",
+				"ours": "\t\t\t'Ready for traffic');\n"
+			},
+			{
+				"lead": "\t\t// The rest of what the process does on a signal.\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tawait handler.drain();\n\t\thandler.forceCloseApp();\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/slow-client-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\t// The source writes its next chunk into the same buffer.\n\t\t\tasync () => {\n\t\t\t\tconst answer = await get(stream + '&chunks=2&reuse=1', (res) => pause(res, 500));\n\t\t\t\texpect(answer.hash).toBe(sha(Buffer.concat([Buffer.alloc(size, 0), Buffer.alloc(size, 1)])));\n\t\t\t}\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/smooth-observer-resync-real.test.js"
+	},
+	{
+		"file": "test/smooth-rest-real.test.js"
+	},
+	{
+		"file": "test/ssr-backpressure-abort-real.test.js"
+	},
+	{
+		"file": "test/ssr-declared-length-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit('closes the response when the reserved final byte is detached before EOF', async () => {\n\t\tconst before = events.length;\n\t\tconst body = expectedBody(2, 512);\n\t\tconst { answers, rest, closed } = await exchange(server.port, lanes.credentialed, '/declared-stream?chunks=2&size=512&detach=tail', { timeoutMs: 2000 });\n\t\texpect(answers).toHaveLength(0);\n\t\texpect(closed).toBe(true);\n\t\tconst cut = truncated(rest);\n\t\texpect(cut.head).toMatch(lengthHeader(body.length));\n\t\texpect(cut.body.equals(body.subarray(0, -1))).toBe(true);\n\t\tconst failures = () => events.slice(before).filter((record) => record.event === 'runtime.ssr.failed');\n\t\tawait expect.poll(() => failures().length).toBe(1);\n\t\texpect(failures()[0].attributes.error.message).toMatch(/detached/);\n\t});\n\n\t// Where the socket leaves part of a chunk unsent; Windows loopback takes\n\t// these bodies whole.\n\tit.skipIf(process.platform !== 'linux').each(['', '&te=1'])('fails the response when a chunk buffer is detached before it went out%s', async (framing) => {\n\t\tconst before = events.length;\n\t\tconst size = 16 * 1024 * 1024;\n\t\tconst { answers, rest, closed } = await exchange(server.port, lanes.credentialed, `/declared-stream?chunks=2&size=${size}&detach=1${framing}`, { pauseMs: 400 });\n\t\texpect(answers).toHaveLength(0);\n\t\texpect(closed).toBe(true);\n\t\texpect(truncated(rest).body.length).toBeLessThan(2 * size);\n\t\tawait expect.poll(() => events.slice(before).filter((r) => r.event === 'runtime.ssr.failed').length).toBe(1);\n\t\texpect(events.slice(before).find((r) => r.event === 'runtime.ssr.failed').attributes.error.message).toMatch(/detached/);\n\t}, 30000);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/ssr-large-body-backpressure-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\ndescribeUWS('a large single-chunk SSR body whose buffer is detached while it goes out', () => {\n\tlet server;\n\t/** @type {any[]} */\n\tconst events = [];\n\tlet dispose;\n\tbeforeAll(async () => {\n\t\tserver = await startRealRuntime({ variant: 'default' });\n\t\tdispose = setOperationalEventSink((record) => { events.push(record); });\n\t}, 400000);\n\tafterAll(async () => { dispose?.(); await server?.stop(); });\n\n\t// Only where the socket leaves part of the body unsent: Windows loopback\n\t// takes all of it at once.\n\tit.skipIf(process.platform !== 'linux')('closes the connection and reports the failure', async () => {\n\t\tconst before = events.length;\n\t\tconst peer = await hold(server.port, { method: 'GET', target: '/big-buffer?detach=1', headers: 'Cookie: session=test\\r\\n' });\n\t\texpect(peer.status).toBe(200);\n\t\tawait delay(300);\n\t\tconst received = await peer.resume();\n\t\texpect(received.length, 'the body is cut short, not padded or completed').toBeLessThan(SIZE);\n\t\tawait expect.poll(() => events.slice(before).filter((r) => r.event === 'runtime.ssr.failed').length).toBe(1);\n\t\tconst failure = events.slice(before).find((r) => r.event === 'runtime.ssr.failed');\n\t\texpect(failure.attributes.error.message).toMatch(/detached/);\n\t}, 30000);\n});\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/ssr-streaming-backpressure.test.js"
+	},
+	{
+		"file": "test/static-base-cache-real.test.js"
+	},
+	{
+		"file": "test/static-dotfiles.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('states the carve-out the same way on every surface that documents it', () => {\n\t\t// Fixing this per surface is what let surfaces be missed, so this does not\n\t\t// hold a hand-written list either - a list is the same defect one level up.\n\t\t// A named file list can call itself every-surface while a consumer entry\n\t\t// and its generated page still promise the whole tree, so the inventory\n\t\t// comes from the tree.\n\t\tconst root = fileURLToPath(new URL('..', import.meta.url));\n\t\t// Whitespace folding cannot create the literal segment. Ask Git for\n\t\t// tracked working files containing it, including mixed-case mentions,\n\t\t// before reading and normalising their prose.\n\t\tconst candidates = execFileSync('git', [\n\t\t\t'grep', '-i', '-l', '-z', '-F', '--text', '-e', '.well-known', '--', '*.md', '*.ts', '*.js'\n\t\t], {\n\t\t\tcwd: root, encoding: 'utf8', maxBuffer: 1 << 24\n\t\t})\n\t\t\t.split('\\0')\n\t\t\t.filter((p) => p && !p.startsWith('test/fixture/'));\n\n\t\tconst offenders = [];\n\t\tconst documenting = [];\n\t\tfor (const relative of candidates) {\n\t\t\tconst text = fs.readFileSync(path.join(root, relative), 'utf8');\n\t\t\tif (text.includes('.well-known')) documenting.push(relative);\n\t\t\tfor (const found of wellKnownPromises(text)) {\n\t\t\t\tif (!found.qualified) offenders.push(`${relative}: ${found.snippet}`);\n\t\t\t}\n\t\t}\n\t\texpect(offenders, 'these promise the whole .well-known tree').toEqual([]);\n\n\t\t// The check must still be looking at something, so a rename that empties the\n\t\t// inventory cannot read as success.\n\t\texpect(documenting.length).toBeGreaterThan(4);\n\t\texpect(documenting).toContain('src/index.d.ts');\n\t\t// The adapter options guide owns the carve-out, inside its own section;\n\t\t// the README routes to it.\n\t\texpect(documenting).toContain('docs/adapter-options.md');\n\t\tconst guide = fs.readFileSync(path.join(root, 'docs/adapter-options.md'), 'utf8').replace(/\\r\\n/g, '\\n');\n\t\texpect(guide).toContain('`staticDotfiles`');\n\t\texpect(guide).toContain('.well-known/');\n\t\texpect(fs.readFileSync(path.join(root, 'README.md'), 'utf8')).toContain('docs/adapter-options.md');\n\t});\n\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/static-precompress-off-real.test.js"
+	},
+	{
+		"file": "test/subscribe-ack.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/subscribe-hook-answer-real.test.js"
+	},
+	{
+		"file": "test/subscribe-hook-change-real.test.js"
+	},
+	{
+		"file": "test/surface-differential.test.js"
+	},
+	{
+		"file": "test/system-topic-subscribe-real.test.js"
+	},
+	{
+		"file": "test/testing-idle-timeout.test.js"
+	},
+	{
+		"file": "test/testing.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/text-frame-real.test.js"
+	},
+	{
+		"file": "test/tls-boot-window.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tcreateRequire(import.meta.url).resolve('uWebSockets.js');\n",
+				"ours": "\t\tcreateRequire(import.meta.url).resolve('ws');\n"
+			}
+		]
+	},
+	{
+		"file": "test/tls-watch.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\tcreateRequire(import.meta.url).resolve('uWebSockets.js');\n",
+				"ours": "\t\tcreateRequire(import.meta.url).resolve('ws');\n"
+			},
+			{
+				"lead": "\n\tit('acceptor cluster mode: the broadcast reload swaps the cert on the worker contexts that terminate TLS', async () => {\n\t\t// The primary registers NO server names and never touches its acceptor\n\t\t// app's TLS context - the design rests on the handshakes terminating on\n\t\t// the CHILD worker app contexts. This proves that empirically: if the\n\t\t// acceptor app terminated TLS, the fingerprint below could never flip\n\t\t// (nothing reloads the acceptor context anymore).\n\t\texpect(built, 'fixture build must succeed for this integration test').toBe(true);\n\n\t\tconst liveCrt = join(dir, 'live-acceptor.crt');\n\t\tconst liveKey = join(dir, 'live-acceptor.key');\n\t\tcopyFileSync(certs.A.crt, liveCrt);\n\t\tcopyFileSync(certs.A.key, liveKey);\n\n\t\tconst port = await freePort();\n\t\tlet out = '';\n\t\tconst listening = await new Promise((resolve) => {\n\t\t\tchild = spawn(process.execPath, [builtEntry], {\n\t\t\t\tcwd: fixtureDir,\n\t\t\t\tstdio: ['ignore', 'pipe', 'pipe'],\n\t\t\t\t// SSL_WATCH again unset: the cluster default must be safe too.\n\t\t\t\tenv: childEnv({\n\t\t\t\t\tHOST: '127.0.0.1',\n\t\t\t\t\tPORT: String(port),\n\t\t\t\t\tSSL_CERT: liveCrt,\n\t\t\t\t\tSSL_KEY: liveKey,\n\t\t\t\t\tSSL_RELOAD_DEBOUNCE_MS: '100',\n\t\t\t\t\tCLUSTER_WORKERS: '2',\n\t\t\t\t\tCLUSTER_MODE: 'acceptor'\n\t\t\t\t})\n\t\t\t});\n\t\t\t// 'Acceptor listening' prints when the FIRST worker registers; wait for\n\t\t\t// BOTH workers' registration lines too, so the cert swap below cannot\n\t\t\t// land while worker 2 is still pre-arm - the pass/fail boundary must be\n\t\t\t// the design, not scheduler luck.\n\t\t\tconst ready = (s) => s.includes('Acceptor listening on https://')\n\t\t\t\t&& (s.match(/Worker thread \\d+ registered/g) || []).length >= 2;\n\t\t\tconst scan = (buf) => {\n\t\t\t\tout += buf.toString();\n\t\t\t\tif (ready(out)) resolve(true);\n\t\t\t};\n\t\t\tchild.stdout.on('data', scan);\n\t\t\tchild.stderr.on('data', scan);\n\t\t\tchild.on('exit', () => resolve(ready(out)));\n\t\t\tsetTimeout(() => resolve(ready(out)), 20000);\n\t\t});\n\t\texpect(listening, `cluster never reached listening with both workers registered.\\n--- server output ---\\n${out}`).toBe(true);\n\n\t\t// Boot: SNI-matched requests are served (nothing registered - lazy), and\n\t\t// the boot cert is what the child contexts serve.\n\t\tconst bootSni = await httpsGet(port, '/healthz', true);\n\t\texpect(bootSni.status).toBe(200);\n\t\texpect(await servedFingerprint(port, true)).toBe(certs.A.fingerprint);\n\n\t\t// Renew on disk: the primary's directory watch fires the cluster\n\t\t// broadcast; every worker fingerprint-gates and swaps its own context.\n\t\tcopyFileSync(certs.B.crt, liveCrt);\n\t\tcopyFileSync(certs.B.key, liveKey);\n\t\t// The acceptor distributes connections across both workers and each swaps\n\t\t// independently on the broadcast, so require a RUN of consecutive fresh\n\t\t// handshakes on the renewed cert - every worker swapped, not just the one\n\t\t// a single probe happened to land on.\n\t\tlet consecutive = 0;\n\t\tconst deadline = Date.now() + 20000;\n\t\twhile (consecutive < 6 && Date.now() < deadline) {\n\t\t\tif (await servedFingerprint(port, true).catch(() => null) === certs.B.fingerprint) {\n\t\t\t\tconsecutive++;\n\t\t\t} else {\n\t\t\t\tconsecutive = 0;\n\t\t\t\tawait sleep(200);\n\t\t\t}\n\t\t}\n\t\texpect(consecutive, `renewed cert was never served by every worker.\\n--- server output ---\\n${out}`).toBe(6);\n\n\t\tconst postSwap = await httpsGet(port, '/healthz', true);\n\t\texpect(postSwap.status).toBe(200);\n\t\texpect(await wssUpgrades(port)).toBe(true);\n\t}, 120000);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/topic-epoch-held.test.js"
+	},
+	{
+		"file": "test/tracked-artifacts.test.js"
+	},
+	{
+		"file": "test/transport-metrics-real.test.js"
+	},
+	{
+		"file": "test/upgrade-cross-callback-real.test.js"
+	},
+	{
+		"file": "test/upgrade-rate-key-bound.test.js"
+	},
+	{
+		"file": "test/upgrade-rate-map-cap.test.js"
+	},
+	{
+		"file": "test/upgrade-warning-prefix-real.test.js"
+	},
+	{
+		"file": "test/vite-auth-response.test.js"
+	},
+	{
+		"file": "test/vite-dev-lifecycle-owner.test.js"
+	},
+	{
+		"file": "test/vite-handler-watch.test.js"
+	},
+	{
+		"file": "test/vite-kit-loading.test.js"
+	},
+	{
+		"file": "test/waiting-room-date-real.test.js"
+	},
+	{
+		"file": "test/warmup-workers-real.test.js",
+		"adaptations": [
+			{
+				"lead": "// process, and each io worker of an acceptor cluster, which serves through\n// connections the primary hands it rather than a socket of its own. The\n",
+				"ours": "// process, and each io worker of a cluster. The\n"
+			},
+			{
+				"lead": " * One request on a connection of its own, so an acceptor cluster hands each\n",
+				"ours": " * One request on a connection of its own, so a cluster hands each\n"
+			},
+			{
+				"lead": "\tit('warms each acceptor io worker before it serves its first request', async () => {\n\t\tconst server = await boot({ CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' });\n\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ registered/g) || []).length;\n\t\tawait server.waitFor('registered', (text) => registrations(text) >= 2 && text.includes('Acceptor listening'));\n",
+				"ours": "\tit('warms each io worker before it serves its first request', async () => {\n\t\tconst server = await boot({ CLUSTER_WORKERS: '2' });\n\t\tconst registrations = (text) => (text.match(/Worker thread \\d+ listening/g) || []).length;\n\t\tawait server.waitFor('registered', (text) => registrations(text) >= 2);\n"
+			}
+		]
+	},
+	{
+		"file": "test/wire-backpressure-degrade.test.js",
+		"adaptations": [
+			{
+				"lead": "\tuWS = (await import('uWebSockets.js')).default;\n",
+				"ours": "\tuWS = (await import('ws')).default;\n"
+			}
+		]
+	},
+	{
+		"file": "test/wire-batch-abort.test.js"
+	},
+	{
+		"file": "test/wire-batch-no-echo-zero-clone.test.js",
+		"adaptations": [
+			{
+				"lead": "\n\tit('shares one datas array reference across all non-excluded peers and isolates excluded peers', () => {\n\t\tconst topic = 'noecho-zeroclone-shared';\n\t\t/** @type {Map<object, any[]>} */\n\t\tconst retainedByState = new Map();\n\t\tconst wire = {\n\t\t\tcapability: CAP,\n\t\t\tschemaVersion: 1,\n\t\t\tstate: { onAttach: () => ({ id: Symbol('peer') }) },\n\t\t\tencode(_event, data, st) {\n\t\t\t\t// Retain the exact updates array handed to this peer so we can\n\t\t\t\t// assert both reference sharing (non-excluded) and retention safety\n\t\t\t\t// (excluded peers must never alias or clobber each other).\n\t\t\t\tretainedByState.set(st, data.updates);\n\t\t\t\treturn Uint8Array.of(data.updates.length);\n\t\t\t}\n\t\t};\n\n\t\twithSockets(topic, [[CAP], [CAP], [CAP], [CAP], []], ([p1, p2, p3, p4, jsonPeer]) => {\n\t\t\t// p1 owns entry 0, p2 owns entry 2; p3 and p4 are excluded from nothing;\n\t\t\t// jsonPeer is excluded from entry 1.\n\t\t\tconst entries = [\n\t\t\t\t{ data: { key: 'e0' }, excludeWs: p1 },\n\t\t\t\t{ data: { key: 'e1' }, excludeWs: jsonPeer },\n\t\t\t\t{ data: { key: 'e2' }, excludeWs: p2 }\n\t\t\t];\n\t\t\tplatform.publishWireBatch(topic, 'update', entries, wire, { seq: true });\n\n\t\t\tconst refs = [...retainedByState.values()];\n\t\t\texpect(refs).toHaveLength(4);\n\t\t\tconst [refP1, refP2, refP3, refP4] = refs;\n\n\t\t\t// Non-excluded peers p3 and p4 share the exact same array reference (zero clone).\n\t\t\texpect(refP3).toBe(refP4);\n\t\t\texpect(refP3).toEqual([{ key: 'e0' }, { key: 'e1' }, { key: 'e2' }]);\n\n\t\t\t// Excluded peers p1 and p2 each get their own isolated filtered array.\n\t\t\texpect(refP1).not.toBe(refP3);\n\t\t\texpect(refP2).not.toBe(refP3);\n\t\t\texpect(refP1).not.toBe(refP2);\n\t\t\texpect(refP1).toEqual([{ key: 'e1' }, { key: 'e2' }]);\n\t\t\texpect(refP2).toEqual([{ key: 'e0' }, { key: 'e1' }]);\n\n\t\t\t// p2 excluded entry 2 (the last entry), so p2's batch frame seq is one less than p1/p3/p4.\n\t\t\tconst seqP1 = parseBinaryFrame(p1.sent.binary[0])?.seq;\n\t\t\tconst seqP2 = parseBinaryFrame(p2.sent.binary[0])?.seq;\n\t\t\tconst seqP3 = parseBinaryFrame(p3.sent.binary[0])?.seq;\n\t\t\texpect(seqP1).toBe(seqP3);\n\t\t\texpect(seqP2).toBe(seqP3 - 1);\n\n\t\t\t// JSON peer receives entries 0 and 2 only (entry 1 excluded).\n\t\t\tconst jsonData = jsonPeer.envelopes().map((e) => e.data);\n\t\t\texpect(jsonData).toEqual([{ key: 'e0' }, { key: 'e2' }]);\n\t\t});\n\t});\n\n\tit('skips a socket completely when includedCount is zero (single-entry noEcho)', () => {\n\t\tconst topic = 'noecho-zeroclone-skip-all';\n\t\tconst encodedRefs = [];\n\t\tconst wire = {\n\t\t\tcapability: CAP,\n\t\t\tschemaVersion: 1,\n\t\t\tstate: { onAttach: () => ({ id: Symbol('peer') }) },\n\t\t\tencode(_event, data) {\n\t\t\t\tencodedRefs.push(data.updates);\n\t\t\t\treturn Uint8Array.of(data.updates.length);\n\t\t\t}\n\t\t};\n\n\t\twithSockets(topic, [[CAP], [CAP], [CAP]], ([owner, peerA, peerB]) => {\n\t\t\tplatform.publishWireBatch(topic, 'update', [\n\t\t\t\t{ data: { key: 'self', x: 1 }, excludeWs: owner }\n\t\t\t], wire, { seq: false });\n\n\t\t\texpect(owner.sent.binary).toHaveLength(0);\n\t\t\texpect(owner.sent.text).toHaveLength(0);\n\t\t\texpect(peerA.sent.binary).toHaveLength(1);\n\t\t\texpect(peerB.sent.binary).toHaveLength(1);\n\t\t\t// Only peerA and peerB encoded, and they shared the exact same datas array.\n\t\t\texpect(encodedRefs).toHaveLength(2);\n\t\t\texpect(encodedRefs[0]).toBe(encodedRefs[1]);\n\t\t\texpect(encodedRefs[0]).toEqual([{ key: 'self', x: 1 }]);\n\t\t});\n\t});\n\n\tit('preserves call-level excludeWs and snapshot aliasing safety under mid-batch toJSON mutation', () => {\n\t\tconst topic = 'noecho-zeroclone-aliasing';\n\t\tconst encodedSnapshots = [];\n\t\tconst wire = {\n\t\t\tcapability: CAP,\n\t\t\tschemaVersion: 1,\n\t\t\tstate: { onAttach: () => ({ id: Symbol('peer') }) },\n\t\t\tencode(_event, data) {\n\t\t\t\tencodedSnapshots.push(JSON.parse(JSON.stringify(data.updates)));\n\t\t\t\treturn Uint8Array.of(data.updates.length);\n\t\t\t}\n\t\t};\n\n\t\twithSockets(topic, [[CAP], [CAP], []], ([excluded, kept, jsonPeer]) => {\n\t\t\tconst entries = [\n\t\t\t\t{ data: { v: 'first' } },\n\t\t\t\t{ data: null }\n\t\t\t];\n\t\t\tentries[1].data = {\n\t\t\t\ttoJSON() {\n\t\t\t\t\tentries[0].data = { v: 'mutated' };\n\t\t\t\t\tentries[0].excludeWs = kept;\n\t\t\t\t\treturn { v: 'second' };\n\t\t\t\t}\n\t\t\t};\n\n\t\t\t// Call-level excludeWs excludes `excluded` from every entry -> includedCount === 0.\n\t\t\tplatform.publishWireBatch(topic, 'update', entries, wire, { seq: false, excludeWs: excluded });\n\n\t\t\texpect(excluded.sent.binary).toHaveLength(0);\n\t\t\texpect(excluded.sent.text).toHaveLength(0);\n\t\t\texpect(encodedSnapshots).toEqual([[{ v: 'first' }, { v: 'second' }]]);\n\t\t\texpect(jsonPeer.envelopes().map((e) => e.data)).toEqual([{ v: 'first' }, { v: 'second' }]);\n\t\t});\n\t});\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/wire-client-cache.test.js"
+	},
+	{
+		"file": "test/wire-client.test.js"
+	},
+	{
+		"file": "test/wire-dos-bounds.test.js",
+		"adaptations": [
+			{
+				"lead": "import { readFileSync } from 'node:fs';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\ndescribe('production handler parity checks (src/runtime/handler.js)', () => {\n\tconst handlerSrc = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');\n\tconst subscribeHooksSrc = readFileSync(new URL('../src/runtime/handler/subscribe-hooks.js', import.meta.url), 'utf8');\n\n\tit('propagates sendControl status from sendSubscribed and sendSubscribeDenied', () => {\n\t\texpect(subscribeHooksSrc).toContain('if (ref === null) return CONTROL_DELIVERED;');\n\t\texpect(subscribeHooksSrc).toContain(\"return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));\");\n\t\texpect(subscribeHooksSrc).toContain(\"return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));\");\n\t});\n\n\tit('enforces the concurrent resume cap with close 1013 and finally decrement in handler.js', () => {\n\t\texpect(handlerSrc).toContain('exceedsPendingResumeCap({ pending: resumeUd[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })');\n\t\texpect(handlerSrc).toContain(\"ws.end(1013, 'Too many concurrent resumes')\");\n\t\texpect(handlerSrc).toContain('resumeUd[WS_PENDING_RESUMES] = (resumeUd[WS_PENDING_RESUMES] ?? 0) + 1;');\n\t\texpect(handlerSrc).toContain('resumeUd[WS_PENDING_RESUMES] = typeof prev === \\'number\\' && prev > 0 ? prev - 1 : 0;');\n\t});\n\n\tit('exits subscribe-batch denial and landing loops on CONTROL_GONE in handler.js', () => {\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain('let controlGone = false;');\n\t\texpect(handlerSrc).toContain('if (controlGone || isClosePending(ws)) {');\n\t\texpect(handlerSrc).toContain('catch { counters.closedWsAborts++; controlGone = true; continue; }');\n\t\texpect(handlerSrc).toContain('if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;');\n\t});\n});\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/wire-revision.test.js"
+	},
+	{
+		"file": "test/wire-sink.test.js"
+	},
+	{
+		"file": "test/wire-subscribe-authz-real.test.js"
+	},
+	{
+		"file": "test/ws-transient-buffer-copy.test.js",
+		"adaptations": [
+			{
+				"lead": "\tit('copies transient buffers on all user message/close hook paths while keeping 0x03 ingress zero-copy', async () => {\n\t\texpect(buildFixtureOnce('default')).toBe(true);\n\t\tconst builtDir = path.join(ROOT, 'test/fixture/build');\n\t\tconst configMod = await import(pathToFileURL(path.join(builtDir, 'handler/config.js')).href);\n\t\tconst ingressMod = await import(pathToFileURL(path.join(builtDir, 'handler/ingress.js')).href);\n\t\tconst hookBoundaryMod = await import(pathToFileURL(path.join(builtDir, 'utils/hook-boundary.js')).href);\n\n\t\tlet capturedBehavior = null;\n\t\tconst origWs = configMod.app.ws.bind(configMod.app);\n\t\tconfigMod.app.ws = (pattern, behavior) => {\n\t\t\tcapturedBehavior = behavior;\n\t\t\treturn origWs(pattern, behavior);\n\t\t};\n\t\tawait import(pathToFileURL(path.join(builtDir, 'handler.js')).href);\n\t\texpect(capturedBehavior).not.toBeNull();\n\n\t\tconst ud = {\n\t\t\t[WS_PLATFORM]: {\n\t\t\t\trequestId: 'req-transient',\n\t\t\t\tpublish: vi.fn()\n\t\t\t},\n\t\t\t[WS_SESSION_ID]: 'sess-transient',\n\t\t\t[WS_SUBSCRIPTIONS]: new Set(),\n\t\t\t[WS_STATS]: { openedAt: 0, messagesIn: 0, messagesOut: 0, bytesIn: 0, bytesOut: 0 },\n\t\t\t[WS_CAPS]: new Set([ingressMod.WIRE_INGRESS_CAP])\n\t\t};\n\t\tconst ws = fakeSocket(ud);\n\n\t\t// 1. Internal 0x03 binary ingress remains strictly zero-copy over the incoming ArrayBuffer.\n\t\tlet decodedBufferRef = null;\n\t\tconst kind = 'transient.zerocopy.probe:1';\n\t\tingressMod.registerIngress(kind, {\n\t\t\tdecode(payload) {\n\t\t\t\tdecodedBufferRef = payload.buffer;\n\t\t\t\treturn payload[0];\n\t\t\t},\n\t\t\troute() {}\n\t\t});\n\t\texpect(ingressMod.bindIngress(ud, ws, 17, kind)).toBe(true);\n\n\t\tconst wireFrame = buildBinaryFrame(1, 17, 1, new Uint8Array([0x42]));\n\t\tconst ingressBuf = wireFrame.buffer.slice(wireFrame.byteOffset, wireFrame.byteOffset + wireFrame.byteLength);\n\n\t\tconst ingressResult = capturedBehavior.message(ws, ingressBuf, true);\n\t\texpect(ingressResult).toBeUndefined();\n\t\texpect(decodedBufferRef).toBe(ingressBuf);\n\n\t\t// 2. The native callback detaches its input before the hook resumes.\n\t\tconst received = [];\n\t\thookBoundaryMod.createOpenContext({\n\t\t\tasync message(_ws, ctx) {\n\t\t\t\tawait Promise.resolve();\n\t\t\t\tawait delay(5);\n\t\t\t\treceived.push({\n\t\t\t\t\tisBinary: ctx.isBinary,\n\t\t\t\t\tbytes: ctx.isBinary ? [...new Uint8Array(ctx.data)] : decoder.decode(ctx.data)\n\t\t\t\t});\n\t\t\t}\n\t\t}, ud[WS_PLATFORM], ws);\n\n\t\t// 2a. Non-0x03 binary frame\n\t\tconst binScratch = new ArrayBuffer(4);\n\t\tnew Uint8Array(binScratch).set([0x01, 0xaa, 0xbb, 0xcc]);\n\t\tconst pBin = capturedBehavior.message(ws, binScratch, true);\n\t\tbinScratch.transfer();\n\n\t\t// 2b. Non-control text frame\n\t\tconst textBytes = encoder.encode('{\"topic\":\"room\",\"data\":\"alpha\"}');\n\t\tconst textScratch = new ArrayBuffer(textBytes.byteLength);\n\t\tnew Uint8Array(textScratch).set(textBytes);\n\t\tconst pText = capturedBehavior.message(ws, textScratch, false);\n\t\ttextScratch.transfer();\n\n\t\t// 2c. Malformed control-shaped text frame\n\t\tconst malformedBytes = encoder.encode('{\"type\":bad-json');\n\t\tconst malformedScratch = new ArrayBuffer(malformedBytes.byteLength);\n\t\tnew Uint8Array(malformedScratch).set(malformedBytes);\n\t\tconst pMalformed = capturedBehavior.message(ws, malformedScratch, false);\n\t\tmalformedScratch.transfer();\n\n\t\t// 2d. Unclaimed control-shaped JSON frame\n\t\tconst customBytes = encoder.encode('{\"type\":\"app-custom\",\"n\":9}');\n\t\tconst customScratch = new ArrayBuffer(customBytes.byteLength);\n\t\tnew Uint8Array(customScratch).set(customBytes);\n\t\tconst pCustom = capturedBehavior.message(ws, customScratch, false);\n\t\tcustomScratch.transfer();\n\n\t\tawait Promise.all([pBin, pText, pMalformed, pCustom]);\n\t\texpect(received).toEqual([\n\t\t\t{ isBinary: true, bytes: [0x01, 0xaa, 0xbb, 0xcc] },\n\t\t\t{ isBinary: false, bytes: '{\"topic\":\"room\",\"data\":\"alpha\"}' },\n\t\t\t{ isBinary: false, bytes: '{\"type\":bad-json' },\n\t\t\t{ isBinary: false, bytes: '{\"type\":\"app-custom\",\"n\":9}' }\n\t\t]);\n\n\t\t// 3. Built handler.js close() delivers an owned close reason after native detachment.\n\t\tconst closeReasonBytes = encoder.encode('bye-production');\n\t\tconst closeScratch = new ArrayBuffer(closeReasonBytes.byteLength);\n\t\tnew Uint8Array(closeScratch).set(closeReasonBytes);\n\t\tcapturedBehavior.close(ws, 1000, closeScratch);\n\t\tcloseScratch.transfer();\n\t}, 180_000);\n",
+				"ours": ""
+			}
+		]
+	},
+	{
+		"file": "test/upgrade-debug-lines-real.test.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\tawait waitFor(() => /\\[ws\\] resume .*\\n/.test(server.output()), () => server.output());\n",
+				"ours": "\t\t\tawait waitFor(() => /runtime\\.websocket\\] resume .*\\n/.test(server.output()), () => server.output());\n"
+			},
+			{
+				"lead": "\t\t\texpect(server.output()).toContain('[ws] open connections=1 sessionRef=' + ref);\n\t\t\texpect(server.output()).toContain('[ws] resume sessionRef=' + ref);\n",
+				"ours": "\t\t\texpect(server.output()).toContain('[svelte-adapter-ws/runtime.websocket] open connections=1 sessionRef=' + ref);\n\t\t\texpect(server.output()).toContain('[svelte-adapter-ws/runtime.websocket] resume sessionRef=' + ref);\n"
+			},
+			{
+				"lead": "\t\t// uWS hands a handshake whose key is missing or not 24 characters to the\n\t\t// GET route on the same path, which refuses it there.\n",
+				"ours": "\t\t// A handshake whose key is missing or not 24 characters is refused as well.\n"
+			}
+		]
+	},
+	{
+		"file": "src/runtime/utils/accept-queue.js"
 	}
 ]

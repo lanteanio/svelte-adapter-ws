@@ -26,21 +26,13 @@ const sources = () => FILES.map((file) => ({ file, source: read(file) }));
 const EXEMPT = new Map([
 	['src/runtime/handler/realtime.js:<module> -> setIdleHandler:callback',
 		'the boundary stores its idle handler and runs it once per drained socket, inside its own operation'],
-	['src/vite.js:uws -> setIdleHandler:callback',
-		'the dev boundary stores one idle handler and invokes it once per drained socket'],
-	['src/vite.js:wrapWebSocket -> observeWsDrain:callback',
-		'the observer invokes its callback once per pressure episode after the transport empties'],
 	['src/runtime/handler/realtime.js:acceptUpgrade -> handleUpgrade:callback',
 		'the ws transport callback registers one accepted socket per successful handshake'],
 	['src/runtime/handler/realtime.js:handleUpgrade -> traceOperation:callback',
 		'the tracer runs the admission callback once, which completes one handshake as its own operation'],
-	['src/testing.js:createTestServer -> listen:callback',
-		'listen invokes the init hook once after the test server binds'],
 	['src/runtime/handler/platform.js:<module> -> createTopicHelperCache:callback',
 		'the helper cache stores publish; each scoped-topic call is one publish'],
 	['src/testing.js:createTestServer -> createTopicHelperCache:callback',
-		'the helper cache stores publish; each scoped-topic call is one publish'],
-	['src/vite.js:platform.topic -> createTopicHelperCache:callback',
 		'the helper cache stores publish; each scoped-topic call is one publish']
 ]);
 
