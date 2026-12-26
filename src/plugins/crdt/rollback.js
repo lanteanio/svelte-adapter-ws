@@ -1,5 +1,6 @@
 import * as Y from 'yjs';
 import { randomU32 } from '../../client-runtime.js';
+import { sizeOf } from './parts.js';
 
 // Each observer gets its own change payload, just as on a live update.
 function correction(before, after) {
@@ -26,14 +27,35 @@ function correction(before, after) {
 	return () => undefined;
 }
 
+// Give a nested type and all types in it to another document. Returns the
+// bytes of all items in them: of these nothing stays when the type is deleted.
+export function detachTypeTree(root, owner) {
+	const types = [root];
+	let bytes = 0;
+	for (let type; (type = types.pop());) {
+		type.doc = owner;
+		for (let item of [type._start, ...type._map.values()]) {
+			// The older values of a map key are on the left, list items on the right.
+			const next = item === type._start ? 'right' : 'left';
+			for (; item; item = item[next]) {
+				bytes += sizeOf(item);
+				if (item.content instanceof Y.ContentType) types.push(item.content.type);
+			}
+		}
+	}
+	return bytes;
+}
+
 // A merge cannot resurrect a local deletion. Undo would create fresh edits
 // that a later writable sync could upload. Rebuild the store from a complete
 // reply, retaining the mounted document and all existing facet handles.
-export function restoreSnapshot(doc, diff, vector, facets) {
-	if (!diff?.length) return false;
+// `apply` reads the update format of the reply.
+// Returns the calls that notify their observers, or null for a bad reply.
+export function restoreSnapshot(doc, diff, vector, facets, apply = Y.applyUpdate) {
+	if (!diff?.length) return null;
 	const staged = new Y.Doc({ gc: doc.gc });
 	try {
-		Y.applyUpdate(staged, diff);
+		apply(staged, diff);
 		// Incomplete updates can be parked without an error. Accept parked
 		// data only if the server confirms the integrated state too.
 		if (vector) {
@@ -41,10 +63,10 @@ export function restoreSnapshot(doc, diff, vector, facets) {
 			// Client order is immaterial. Check the original length too, since
 			// decoding alone accepts duplicate entries and trailing bytes.
 			const canonical = Y.encodeStateVector(Y.decodeStateVector(vector));
-			if (state.length !== vector.length || state.some((b, i) => b !== canonical[i])) return false;
-		} else if (staged.store.pendingStructs || staged.store.pendingDs) return false;
+			if (state.length !== vector.length || state.some((b, i) => b !== canonical[i])) return null;
+		} else if (staged.store.pendingStructs || staged.store.pendingDs) return null;
 	} catch {
-		return false;
+		return null;
 	}
 
 	const notify = [];
@@ -79,8 +101,5 @@ export function restoreSnapshot(doc, diff, vector, facets) {
 		}
 	}
 	for (const subdoc of doc.getSubdocs()) subdoc.clientID = id;
-	for (const emit of notify) {
-		try { emit(); } catch { /* isolate consumers */ }
-	}
-	return true;
+	return notify;
 }

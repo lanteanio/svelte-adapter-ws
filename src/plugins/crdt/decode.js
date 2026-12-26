@@ -2,6 +2,12 @@
 export const CRDT_CAPABILITY = 'crdt.protocol:1';
 
 /**
+ * The connection reads a sync answer in the Yjs v2 update format. Frames and
+ * uploads stay v1, where a single edit is shorter.
+ */
+export const CRDT_SYNC_V2_CAPABILITY = 'crdt.protocol:2';
+
+/**
  * The reserved topic-name prefix CRDT frames ride on. One definition for both
  * sides: the client registers its sink codec on it, the server publishes its
  * document topics under it (reserved-prefix topics never ride the client's
@@ -23,6 +29,25 @@ export const OP_SNAPSHOT = 2;
 export const OP_SYNC_REQUEST = 3;
 
 const BYTE_TO_OP = { [OP_UPDATE]: 'update', [OP_SNAPSHOT]: 'snapshot', [OP_SYNC_REQUEST]: 'sync-request' };
+
+/**
+ * Normalize opaque CRDT bytes: a Uint8Array (native) or the JSON `number[]`
+ * form. Returns null for anything else so a malformed payload drops instead
+ * of corrupting the replica.
+ * @param {any} bytes
+ * @returns {Uint8Array | null}
+ */
+export function toBytes(bytes) {
+	if (bytes instanceof Uint8Array) return bytes;
+	if (!Array.isArray(bytes)) return null;
+	const out = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) {
+		const b = bytes[i];
+		if (typeof b !== 'number' || !Number.isInteger(b) || b < 0 || b > 255) return null;
+		out[i] = b;
+	}
+	return out;
+}
 
 /**
  * Decode a CRDT codec payload back into the `{ event, data }` shape the JSON
@@ -135,4 +160,24 @@ export function decodeCrdtIngressUpdate(payload, schemaVersion = CRDT_INGRESS_SC
 	const bytes = payload.subarray(pos);
 	if (bytes.length === 0) return null;
 	return { mountId, bytes };
+}
+
+/**
+ * A state vector does not cover deletions. A sync request names them with one
+ * more entry, whose client id is this 52-bit hash above 2^52 and whose clock is
+ * 0. A server with the same deletions and no edit to send answers with no
+ * bytes. For any other server the entry says that the replica has no edit of
+ * that client, and the channel adds it only while that is true. So it stays
+ * right for a writer who takes such an id.
+ * Two sets of deletions with the same hash would only delay a lost deletion
+ * until the next.
+ * @param {Uint8Array} update what a replica has beyond its own state vector
+ */
+export function deletionsId(update) {
+	let a = 0x811c9dc5, b = 0x9e3779b9;
+	for (let i = 0; i < update.length; i++) {
+		a = Math.imul(a ^ update[i], 0x01000193);
+		b = Math.imul(b ^ update[i], 0x5bd1e995);
+	}
+	return 2 ** 52 + (a >>> 0) * 2 ** 20 + (b >>> 12);
 }

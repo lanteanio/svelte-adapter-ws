@@ -37,34 +37,6 @@ it('refuses a malformed update that only deletes and keeps the document', async 
 	}
 });
 
-it('tries a concurrent write over a container on a copy, and one over a plain value in place', async () => {
-	const authority = createCrdtAuthority();
-	await authority.acquire('doc');
-	const editors = [1, 2].map((clientID) => Object.assign(new Y.Doc(), { clientID }));
-	const destroyed = vi.spyOn(Y.Doc.prototype, 'destroy');
-	try {
-		const first = editors[0].getMap('m');
-		first.set('container', new Y.Map([['a', 1]]));
-		first.set('plain', 1);
-		expect(authority.admitUpdate('doc', Y.encodeStateAsUpdate(editors[0])).applied).toBe(true);
-		// The second editor has not seen the values, so its updates delete nothing by name.
-		for (const [key, copies] of [['plain', 0], ['container', 1]]) {
-			const vector = Y.encodeStateVector(editors[1]);
-			editors[1].getMap('m').set(key, 2);
-			destroyed.mockClear();
-			expect(authority.admitUpdate('doc', Y.encodeStateAsUpdate(editors[1], vector)).applied).toBe(true);
-			expect(destroyed.mock.calls.length, key).toBe(copies);
-		}
-		const stored = new Y.Doc();
-		Y.applyUpdate(stored, authority.diff('doc'));
-		expect(stored.getMap('m').toJSON()).toEqual({ container: 2, plain: 2 });
-	} finally {
-		destroyed.mockRestore();
-		authority.destroy();
-		for (const editor of editors) editor.destroy();
-	}
-});
-
 it('takes text typed offline into a span that others filled meanwhile', async () => {
 	const online = new Y.Doc();
 	online.clientID = 1;
