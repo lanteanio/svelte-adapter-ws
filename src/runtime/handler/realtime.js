@@ -1168,6 +1168,63 @@ function noteUpgradeRejection(headers, reason, peer) {
 	}, () => undefined);
 }
 
+// WS_DEBUG upgrade outcomes: one line per upgrade, carrying the request id and
+// the client address class only - never headers, cookies or userData. Callers
+// test `wsDebug` first, so a server without it pays one branch per outcome.
+// A refusal written before the headers are read names the class of the
+// transport peer; from the origin check on, it is the class of the client
+// address the proxy settings resolve. `addressSource` says which one it is.
+
+/**
+ * @param {'refused' | 'aborted' | 'admitted'} outcome
+ * @param {string} message
+ * @param {string | null} requestId
+ * @param {string} clientIp
+ * @param {'transport' | 'resolved'} addressSource
+ * @param {Record<string, unknown>} facts
+ */
+function debugUpgrade(outcome, message, requestId, clientIp, addressSource, facts) {
+	console.log(formatDiagnostic({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.websocket-upgrade',
+		event: 'runtime.websocket-upgrade.' + outcome,
+		severity: 'debug',
+		dataClass: 'pseudonymous',
+		message,
+		attributes: { requestId, address: addressScope(clientIp), addressSource, ...facts }
+	}));
+}
+
+/**
+ * @param {import('node:http').IncomingMessage} req
+ * @param {number} status
+ * @param {string} reason - the gate that refused it, as the rejection metric names it
+ */
+function debugUpgradeRefusedEarly(req, status, reason) {
+	debugUpgrade('refused', 'A WebSocket upgrade was refused.',
+		resolveRequestId(headerValue(req, 'x-request-id')) || null,
+		req.socket?.remoteAddress ?? '', 'transport', { status, reason });
+}
+
+/**
+ * @param {string | null} requestId
+ * @param {string} clientIp - the address the proxy settings resolved
+ * @param {number} status
+ * @param {string} reason
+ */
+function debugUpgradeRefused(requestId, clientIp, status, reason) {
+	debugUpgrade('refused', 'A WebSocket upgrade was refused.', requestId, clientIp, 'resolved', { status, reason });
+}
+
+/**
+ * @param {string} requestId
+ * @param {string} clientIp
+ * @param {'hook' | 'deferred'} stage - what the upgrade was waiting on
+ */
+function debugUpgradeAborted(requestId, clientIp, stage) {
+	debugUpgrade('aborted', 'The client went away before its WebSocket upgrade completed.', requestId, clientIp, 'resolved', { stage });
+}
+
 const STATUS_TEXT = {
 	200: 'OK', 400: 'Bad Request', 401: 'Unauthorized', 403: 'Forbidden', 404: 'Not Found',
 	426: 'Upgrade Required', 429: 'Too Many Requests', 500: 'Internal Server Error',
@@ -1352,6 +1409,7 @@ export async function handleUpgrade(req, socket, head) {
 	// consulted. Check every framing field, including empty and repeated ones.
 	if (scanRawFraming(req.rawHeaders) !== null) {
 		noteUpgradeRejection(undefined, 'ambiguous_framing', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, 400, 'ambiguous_framing');
 		refuseUpgrade(socket, 400, 'Bad Request', undefined, true);
 		return;
 	}
@@ -1368,6 +1426,7 @@ export async function handleUpgrade(req, socket, head) {
 		: webSocketHandshakeRefusal(readRawHandshake(req.rawHeaders));
 	if (handshakeRefusal !== null) {
 		noteUpgradeRejection(undefined, 'malformed_handshake', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, handshakeRefusal, 'malformed_handshake');
 		if (handshakeRefusal === 426) refuseUpgrade(socket, 426, 'Upgrade Required', [['Upgrade', 'websocket'], ['Connection', 'Upgrade'], ['Sec-WebSocket-Version', WEBSOCKET_VERSION]]);
 		else refuseUpgrade(socket, 400, 'Bad Request');
 		return;
@@ -1384,14 +1443,16 @@ export async function handleUpgrade(req, socket, head) {
 	// Browser navigation is handled by the separate HTTP route. Every refused
 	// lane uses the posture-widened Retry-After, room or no room.
 	const serveUpgradeRefusal = (text = 'Server is at upgrade capacity, please retry') => {
+		// A stopping server waits for its open connections.
 		refuseUpgrade(socket, 503, text, [
 			['retry-after', String(refusalRetryAfter())]
-		]);
+		], text === SHUTDOWN_REFUSAL);
 	};
 
 	// The app's shutdown hook is taking apart what a new connection would use.
 	if (refusesUpgrades()) {
 		noteUpgradeRejection(undefined, 'shutdown', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, 503, 'shutdown');
 		serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 		return;
 	}
@@ -1402,6 +1463,7 @@ export async function handleUpgrade(req, socket, head) {
 	if (postureLevel() === 'siege') {
 		recordAdmissionRefusal(counters.activePosture, 'siege');
 		noteUpgradeRejection(undefined, 'siege', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, 503, 'siege');
 		serveUpgradeRefusal();
 		return;
 	}
@@ -1420,6 +1482,7 @@ export async function handleUpgrade(req, socket, head) {
 		recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
 		if (!isCursor) admission.noteCapacityRejection();
 		noteUpgradeRejection(undefined, isCursor ? 'cursor_lane' : 'over_capacity', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, 503, isCursor ? 'cursor_lane' : 'over_capacity');
 		serveUpgradeRefusal();
 		return;
 	}
@@ -1448,6 +1511,7 @@ export async function handleUpgrade(req, socket, head) {
 	function rejectDeferredOverflow(collected) {
 		recordAdmissionRefusal(counters.activePosture, 'deferred_overflow');
 		noteUpgradeRejection(collected, 'deferred_overflow', directPeerTrusted);
+		if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 503, 'deferred_overflow');
 		mUpgradeDeferredRejected?.inc();
 		releaseInFlight();
 		serveUpgradeRefusal();
@@ -1458,6 +1522,7 @@ export async function handleUpgrade(req, socket, head) {
 	if (!admission.tryAcquireConnection()) {
 		recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 		noteUpgradeRejection(undefined, 'connection_capacity', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, 503, 'connection_capacity');
 		releaseInFlight();
 		serveUpgradeRefusal();
 		return;
@@ -1484,6 +1549,7 @@ export async function handleUpgrade(req, socket, head) {
 		// cannot fold to a string leaves this door unchecked.
 		if (isFramingHeader(ambiguous)) noteUpgradeRejection(null, 'ambiguous_framing');
 		else noteUpgradeRejection(null, 'duplicate_header');
+		if (wsDebug) debugUpgradeRefusedEarly(req, 400, isFramingHeader(ambiguous) ? 'ambiguous_framing' : 'duplicate_header');
 		refuseUpgrade(socket, 400, 'Bad Request', undefined, isFramingHeader(ambiguous));
 		releaseInFlight();
 		return;
@@ -1513,6 +1579,7 @@ export async function handleUpgrade(req, socket, head) {
 		hasUpgradeHook: !!wsModule.upgrade
 	})) {
 		noteUpgradeRejection(headers, 'bad_origin', directPeerTrusted);
+		if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, clientIp, 403, 'bad_origin');
 		refuseUpgrade(socket, 403, 'Origin not allowed');
 		releaseInFlight();
 		return;
@@ -1526,6 +1593,7 @@ export async function handleUpgrade(req, socket, head) {
 		// the protection posture toward siege.
 		if (counters.activePosture !== null) counters.activePosture.recordRateLimitReject();
 		noteUpgradeRejection(headers, 'ip_rate_limit', directPeerTrusted);
+		if (wsDebug) debugUpgradeRefused(resolveRequestId(headers['x-request-id']) || null, clientIp, 429, 'ip_rate_limit');
 		refuseUpgrade(socket, 429, 'Too Many Requests');
 		// Proxy-collapse advisory: this rejection was keyed on a
 		// loopback/private address while no ADDRESS_HEADER is configured,
@@ -1639,11 +1707,13 @@ export async function handleUpgrade(req, socket, head) {
 			if (timer) clearTimeout(timer); // determinism-allow: pairs with the admission deadline above
 			if (outcome === TIMEOUT) {
 				noteUpgradeRejection(headers, 'auth_timeout', directPeerTrusted);
+				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 504, 'auth_timeout');
 				refuseUpgrade(socket, 504, 'Upgrade timed out');
 				releaseInFlight();
 				return;
 			}
 			if (outcome.kind === 'aborted') {
+				if (wsDebug) debugUpgradeAborted(wsRequestId, clientIp, 'hook');
 				observeUpgradeOutcome(socket, 'aborted');
 				forgetUpgradeRefusal(socket);
 				if (!socket.destroyed) socket.destroy();
@@ -1652,6 +1722,7 @@ export async function handleUpgrade(req, socket, head) {
 			}
 			if (outcome.kind === 'refusal') {
 				if (socket.destroyed || socket.readableEnded) {
+					if (wsDebug) debugUpgradeAborted(wsRequestId, clientIp, 'hook');
 					observeUpgradeOutcome(socket, 'aborted');
 					forgetUpgradeRefusal(socket);
 					if (!socket.destroyed) socket.destroy();
@@ -1659,6 +1730,7 @@ export async function handleUpgrade(req, socket, head) {
 					return;
 				}
 				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
+				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, outcome.answer.status, 'auth_rejected');
 				observeUpgradeOutcome(socket, 'rejected');
 				writeUpgradeRefusal(socket, outcome.answer);
 				releaseInFlight();
@@ -1672,6 +1744,7 @@ export async function handleUpgrade(req, socket, head) {
 			if (!userData) {
 				if (userData !== false) reportEmptyUpgradeAnswer(wsModule.upgrade, userData);
 				noteUpgradeRejection(headers, 'auth_rejected', directPeerTrusted);
+				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 401, 'auth_rejected');
 				refuseUpgrade(socket, 401, 'Unauthorized');
 				releaseInFlight();
 				return;
@@ -1700,6 +1773,7 @@ export async function handleUpgrade(req, socket, head) {
 					attributes: { requestId: wsRequestId, error: diagnosticError(err) }
 				});
 				noteUpgradeRejection(headers, 'hook_error', directPeerTrusted);
+				if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 500, 'hook_error');
 				refuseUpgrade(socket, 500, 'Internal Server Error', 'X-Request-ID: ' + wsRequestId);
 			}
 			releaseInFlight();
@@ -1711,17 +1785,19 @@ export async function handleUpgrade(req, socket, head) {
 	// refuse; ws would notice on its own, but skipping the accept avoids
 	// tearing down a connection that never opened.
 	if (socket.destroyed) {
+		if (wsDebug) debugUpgradeAborted(wsRequestId, clientIp, 'hook');
 		observeUpgradeOutcome(socket, 'aborted');
 		releaseInFlight();
 		return;
 	}
 
-	const acceptUpgrade = () => {
+	const acceptUpgrade = (deferred) => {
 		// Between admission and a paced execution the client may have hung up.
-		if (socket.destroyed) { observeUpgradeOutcome(socket, 'aborted'); releaseInFlight(); return; }
+		if (socket.destroyed) { if (wsDebug) debugUpgradeAborted(wsRequestId, clientIp, 'deferred'); observeUpgradeOutcome(socket, 'aborted'); releaseInFlight(); return; }
 		// It was waiting for its hook or its turn when the shutdown hook started.
 		if (refusesUpgrades()) {
 			noteUpgradeRejection(headers, 'shutdown', directPeerTrusted);
+			if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 503, 'shutdown');
 			releaseInFlight();
 			serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 			return;
@@ -1750,6 +1826,7 @@ export async function handleUpgrade(req, socket, head) {
 						}
 						if (COMPRESSION) releaseIdleCompression(ws);
 						openConnection(ws, merged, wsRequestId, connectionTraceContext);
+						if (wsDebug) debugUpgrade('admitted', 'A WebSocket upgrade was admitted.', wsRequestId, clientIp, 'resolved', { sessionRef: privateValueMetadata(merged[WS_SESSION_ID], 'session').ref, deferred });
 					} catch (err) {
 						// A failure between accept and full registration must tear
 						// the socket down completely - a half-registered connection
@@ -1791,13 +1868,13 @@ export async function handleUpgrade(req, socket, head) {
 	// in one turn, and the queue behind it is finite. A full queue sheds rather
 	// than growing without bound.
 	const accept = tracingEnabled && !wsModule.upgrade
-		? () => traceOperation('adapter.websocket.upgrade', {
+		? (deferred) => traceOperation('adapter.websocket.upgrade', {
 			kind: 'server',
 			parent: wsTraceParent,
 			attributes: { 'network.protocol.name': 'websocket' }
 		}, () => {
 			connectionTraceContext = activeTraceContext() ?? wsTraceParent;
-			acceptUpgrade();
+			acceptUpgrade(deferred);
 		})
 		: acceptUpgrade;
 	if (admission.admit(accept) === null) rejectDeferredOverflow(headers);
@@ -1966,7 +2043,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	onPeerClose(rawWs, finishClose);
 
 	sendControl(facade, '{"type":"welcome","wireRevision":' + WIRE_REVISION + ',"sessionId":"' + sessionId + '","maxPayloadLength":' + MAX_PAYLOAD_LENGTH + '}');
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d session=%s', wsConnections.size, sessionId);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] open connections=%d sessionRef=%s', wsConnections.size, privateValueMetadata(sessionId, 'session').ref);
 
 	rawWs.on('message', (raw, isBinary) => {
 		if (closed) return;
@@ -2892,7 +2969,7 @@ async function handleWholeSessionResume(rawWs, facade, userData, msg) {
 	}
 	if (!wsConnections.has(facade) || isClosePending(facade) || isSettledSubscriptionRegistry(userData[WS_SUBSCRIPTIONS])) return;
 	sendControl(facade, resumedFrame(msg.ref));
-	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionId=%s', msg.sessionId);
+	if (wsDebug) console.log('[svelte-adapter-ws/runtime.websocket] resume sessionRef=%s', privateValueMetadata(msg.sessionId, 'session').ref);
 }
 
 /**
@@ -3395,11 +3472,13 @@ export function serveWsPathGet(req, res, pathname, search) {
 		}
 		if (scanRawFraming(req.rawHeaders) !== null) {
 			noteUpgradeRejection(undefined, 'ambiguous_framing', req);
+			if (wsDebug) debugUpgradeRefusedEarly(req, 400, 'ambiguous_framing');
 			if (onWebSocketRoute) observeUpgradeOutcome(req.socket, 'rejected');
 			send400(res, true);
 			return true;
 		}
 		noteUpgradeRejection(undefined, 'malformed_handshake', req);
+		if (wsDebug) debugUpgradeRefusedEarly(req, 400, 'malformed_handshake');
 		if (onWebSocketRoute) observeUpgradeOutcome(req.socket, 'rejected');
 		send400(res);
 		return true;

@@ -30,26 +30,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
   against the budget of the update. The value of the key does not change.
+- A client can no longer keep the server busy by leaving and joining a large
+  presence room in turn. `snapshotRateLimit` now also paces the joins of
+  `presence.hooks.subscribe`: a second join of a topic within 250 ms waits for
+  that time, and the fields that are set for it meanwhile wait with it.
 - The groups plugin does the same for a client that keeps subscribing to a
   group: it gets the member list, and the members hear of its joins, at most
   every 250 ms. A `subscribe` hook that calls `group.hooks.subscribe` has to
   return its result, which can now be a promise.
 - Every way to publish now reaches exactly the connections that are on the
-  topic, however they joined or left it, on all three servers.
-  See the socket methods.
+  topic, however they joined or left it.
 - Topics, events and plugin keys that an application cuts out of a text message
   with `slice` or `split` no longer keep the whole message in memory. A client
   that sent large messages with new names could fill the heap.
 - Concurrent visitors no longer share a render when a directive next to `public`
   is hidden by a character it may not contain, such as a no-break space in front of
-  `private`, `no-store` or `s-maxage=0`, or by a missing comma. See
-  request deduplication.
+  `private`, `no-store` or `s-maxage=0`, or by a missing comma.
 - **BREAKING** Refusing `__cursor:{topic}` in a `subscribe` hook no longer keeps a
   connection out of a topic's cursors, as the type comment of the cursor plugin
   advised. The server asks the hook about the topic itself before it installs the
   cursor channel, so every connection that holds the topic can read its cursors
   and place one. Refuse the topic itself. See the
-  migration guide.
+  [migration guide](./MIGRATION.md).
 - Presence and cursor now pace client snapshot requests per socket. A
   remounted store receives one fresh snapshot after the topic cooldown.
   Configure `snapshotRateLimit` on either plugin to tune or disable it. A
@@ -116,7 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with `FORBIDDEN`. Grant topics with `platform.subscribe`, check them in a hook,
   or set `authorizeWireSubscribe: false` for public topics. The server names
   these choices once, at the first refusal. See the
-  migration guide.
+  [migration guide](./MIGRATION.md).
 - **BREAKING** A `subscribe` hook that answers with anything but `true`, `null`,
   `undefined`, `false` or a string, such as `403` or `{ allowed: false }`, now
   refuses the topic with `INTERNAL_ERROR`. So does a `subscribeBatch` answer that
@@ -443,6 +445,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `WS_DEBUG=1` writes one line for each WebSocket upgrade: admitted, refused with
+  the status and the reason, or aborted by the client. It has the request id and
+  the class of the address. All lines name a session by a keyed reference,
+  `sessionRef`. They used to print the session id, also the one a client sent in
+  its `resume` frame.
 - A client update that would take a CRDT document within a few hundred bytes of
   `maxDocumentBytes` can be refused with `DOCUMENT_TOO_LARGE`. These bytes are left to
   what another instance accepted at the same moment. `documentBytes` in a result of
@@ -574,8 +581,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The CRDT authority recognizes typing without a second scan of writer clocks.
 - Each worker keeps at most 64 MiB of static file contents in memory. Files
   over 4 MiB and overflow assets stream from the indexed build directory.
-- SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB
-  use the worker pool. Concurrent readers of a public render share one
+- With `precompress`, the build also writes zstd (`.zst`) files beside the
+  Brotli and gzip ones. Static files, rendered pages and API responses answer
+  `Content-Encoding: zstd` to clients that prefer it or do not take Brotli.
+  This needs Node 22.15 or 24; older versions keep Brotli and gzip.
+- SSR compresses eligible dynamic bodies up to 1 MiB. Bodies over 64 KiB, for
+  gzip over 8 KiB, use the worker pool. Concurrent readers of a public render share one
   compression job per encoding. Compressed responses preserve an existing
   `Vary: *` or `Accept-Encoding` token without adding duplicates.
 - `createTestServer` refuses a `port` that is a non-empty string or `null`.
@@ -730,7 +741,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A page that unsubscribes from a topic no longer ends a join that the server made with
   `ws.subscribe(topic)`. Without a `subscribe` hook the page got no events of that topic
   any more until it connected again. End it with `ws.unsubscribe` or `platform.unsubscribe`,
-  see the migration guide.
+  see the
+  [migration guide](./MIGRATION.md).
   A join your `subscribe` or `subscribeBatch` hook makes for its topic still ends with the page.
 - A CRDT document that stays open for long no longer counts bytes toward
   `maxDocumentBytes` that are not in its stored form. Edits that fit were refused.
@@ -842,7 +854,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An `open` or `message` hook that freezes `ws.getUserData()`
   gets its connection closed with 1011 and an error that names the cause. It
   used to end the process when that connection closed. Shared topic ids are
-  released in any case. See the socket methods.
+  released in any case.
 - A `shared: true` codec registered for the prefix of another one no longer
   sends its frames to clients that asked for the earlier capability. A topic
   with readers stays with their codec, and other capabilities get JSON there.
@@ -865,7 +877,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A renewed TLS certificate is served within about a minute when its key arrives
   later in another folder, when `SSL_CERT` or `SSL_KEY` is a link into another
   folder, and when the folder cannot be watched. The server used to keep the old
-  certificate until a restart. See rotating certificates.
+  certificate until a restart.
 - Stack traces of a deployed build name the files and lines of the app. They
   used to end at intermediate files that exist only where the app was built.
   The maps in the build now contain the source text of your server code. Do not

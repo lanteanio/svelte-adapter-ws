@@ -346,8 +346,9 @@ skip compression unless explicitly enabled. A response with `Set-Cookie`
 can still be compressed, but only the original caller receives it.
 Use `Cache-Control: no-transform` to keep the original bytes.
 
-Eligible dynamic bodies from 1 KiB to 64 KiB use fast synchronous gzip or
-Brotli compression. Larger bodies up to 1 MiB use the worker pool. Concurrent
+Eligible dynamic bodies from 1 KiB up are compressed with Brotli, zstd or
+gzip, as the client prefers. zstd needs Node 22.15 or 24. Bodies over 64 KiB,
+for gzip over 8 KiB, and up to 1 MiB use the worker pool. Concurrent
 readers of the same public render share the result for each encoding. The
 adapter adds `Accept-Encoding` to `Vary` on compressed responses unless
 `Vary` already contains that token or `*`.
@@ -597,7 +598,7 @@ the worker to index a new build.
 The adapter hashes mutable static and prerendered files once when it indexes
 them. A timestamp change alone keeps the ETag stable. Editing the bytes
 changes the tag even if the size and file time stay the same. Identity,
-Brotli and gzip have distinct tags. Identity uses a strong digest that
+Brotli, gzip and zstd have distinct tags. Identity uses a strong digest that
 allows a matching `If-Range` to resume. Compressed tags stay weak. Send the tag for the selected encoding
 in `If-None-Match` to revalidate it. A weak tag in `If-Range` results in the
 full response. A single unconditional byte range also works on immutable
@@ -661,7 +662,7 @@ keeps using `ORIGIN`.
 | `WORKER_BOOT_TIMEOUT_MS` | `60000` | Boot deadline for a worker that stops acking liveness mid-init; `0` disables. |
 | `STATE_HASH_EPOCH_MS` | `0` | Time window in milliseconds for grouping worker hashes. With `0`, the primary uses twice `websocket.stateHashIntervalMs`. Set that option above zero to enable reports. |
 | `RESTART_ON_STATE_DIVERGENCE` | off | Set to `1` to restart minority workers after state divergence. Detection requires `websocket.stateHashIntervalMs` above zero. The same switch also restarts workers that report a relay gap, independently of hash reporting. |
-| `WS_DEBUG` | off | Set to `1` to enable structured WebSocket debug logging (open, close, subscribe, publish) |
+| `WS_DEBUG` | off | Set to `1` to enable structured WebSocket debug logging: one line for each upgrade (admitted, refused with the status and the reason, or aborted), plus open, close, subscribe and publish. Sessions are named by a keyed reference and addresses by their class |
 
 A second `SIGTERM` or `SIGINT` forces shutdown, including during
 initialization or the load-balancer delay. It aborts outstanding request

@@ -174,7 +174,6 @@ const OPEN = 1;
 
 const deliveryObserver = createDeliveryObserver();
 export { deliveryObserver };
-const { checkSize } = deliveryAuthorization;
 
 // Whether the transport took a frame of the latest walk, for the settlement of
 // a delivery observer. A walk that only sheds has reached its sockets as well.
@@ -268,7 +267,7 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire', hooks = readSu
 function fanOutCohort(cohort, frame, binary, compress, logicalTopic) {
 	const subscribers = subscribersOf(cohort);
 	if (!subscribers) return false;
-	checkSize(frame, logicalTopic);
+	deliveryAuthorization.checkSize(frame, logicalTopic);
 	let reached = false;
 	let cache = null;
 	const shared = { frame: null };
@@ -311,7 +310,7 @@ function fanOut(topic, envelope, excludeWs, compress, cache = null) {
 	const subscribers = subscribersOf(topic);
 	if (!subscribers) return false;
 	if (!deliveryAuthorizationArmed && !deliveryObserver.armed) {
-		checkSize(envelope, topic);
+		deliveryAuthorization.checkSize(envelope, topic);
 		let reached = false;
 		const shared = { frame: null };
 		for (const rawWs of subscribers) {
@@ -335,7 +334,7 @@ function fanOut(topic, envelope, excludeWs, compress, cache = null) {
 
 function fanOutTopic(subscribers, topic, envelope, compress) {
 	if (!deliveryAuthorizationArmed) {
-		checkSize(envelope, topic);
+		deliveryAuthorization.checkSize(envelope, topic);
 		let reached = false;
 		let cache = null;
 		const shared = { frame: null };
@@ -1043,7 +1042,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 				charge: payload == null ? undefined : chargeWalk,
 				accepted: false
 			};
-			checkSize(envelope ?? payload, topic);
+			deliveryAuthorization.checkSize(envelope ?? payload, topic);
 			delivered = deliverStatelessWireFanout(wire, payload, io);
 			if (io.accepted) walkAccepted = true;
 		} else if (payload != null) chargeWalk?.(0, 0);
@@ -1081,7 +1080,7 @@ function publishWireNow(topic, event, data, wire, options, relaySeq, seqOption, 
 		let sharedPayload;
 		let sharedEncoded = false;
 		const report = { failure: null, connections: 0 };
-		if (envelope !== null) checkSize(envelope, topic);
+		if (envelope !== null) deliveryAuthorization.checkSize(envelope, topic);
 		let envelopeCache = null;
 		const json = { frame: null };
 		const sendFallback = (facade, caps) => {
@@ -1230,7 +1229,7 @@ function send(facade, topic, event, data, options, shared) {
 	assert(payload.length > 0, 'envelope.send-empty', null);
 	if (compress && options) compress = options.compress !== false;
 	let result;
-	checkSize(payload, topic);
+	deliveryAuthorization.checkSize(payload, topic);
 	try {
 		result = deliveryAuthorizationArmed
 			? deliveryAuthorization.send(facade, payload, false, compress, null, shared ? shared.cache : null)
@@ -1393,7 +1392,7 @@ function deliverBatchedEnvelopes(events, firstTopic, batchTopics, compress, vers
 			if (!delivery) continue;
 			const { frames, caches, parts } = delivery;
 			for (let i = 0; i < frames.length; i++) {
-				checkSize(frames[i], null);
+				deliveryAuthorization.checkSize(frames[i], null);
 				const status = deliveryAuthorizationArmed
 					? deliveryAuthorization.send(facade, frames[i], false, compress, null, caches[i].authorization, null, parts[i])
 					: publishShared(facade, frames[i], false, compress, caches[i]);
@@ -1483,7 +1482,7 @@ function publishGameToRoom(senderWs, topic, event, data, id, prepared) {
 		let delivered = 0;
 		const cache = deliveryAuthorization.cache(env, topic, event, authSnap);
 		const json = { frame: null };
-		checkSize(env, topic);
+		deliveryAuthorization.checkSize(env, topic);
 		// A room with only JSON readers already supplied its live targets while
 		// checking for a compact subscriber. Deferred publishes must walk fresh.
 		if (subscribers && captured.jsonTargets !== null) {
@@ -2078,7 +2077,7 @@ export const platform = {
 				frame = wireFrame(schemaVersion, id, seq ?? 0, payload, caps, epoch);
 				frames?.set(key, frame);
 			}
-			checkSize(frame, topic);
+			deliveryAuthorization.checkSize(frame, topic);
 			let result;
 			try { result = deliveryAuthorization.send(ws, frame, true, compress, topic); } catch { counters.closedWsAborts++; return 2; }
 			if (result !== 2) bumpOut(ud, frame);
@@ -2442,7 +2441,7 @@ export const platform = {
 				? envelopes.map(() => deliveryAuthorization.cache())
 				: null;
 			const report = { failure: null, connections: 0 };
-			for (const env of envelopes) checkSize(env, topic);
+			for (const env of envelopes) deliveryAuthorization.checkSize(env, topic);
 			for (const rawWs of subscribers) {
 				if (rawWs.readyState !== 1) continue;
 				const facade = wsWrappers.get(rawWs);
@@ -2670,7 +2669,7 @@ export const platform = {
 			const compress = WS_COMPRESSION_ON && Boolean(options && options.compress === true);
 			const targets = [];
 			let asyncAnswers = 0;
-			checkSize(envelope, topic);
+			deliveryAuthorization.checkSize(envelope, topic);
 			for (const facade of wsConnections) {
 				let userData;
 				try {
