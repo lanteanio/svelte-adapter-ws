@@ -27,6 +27,17 @@ export function holdPeerClose(socket) {
 	/** @type {any} */ (socket)[MESSAGE_RUNS] ??= true;
 }
 
+/**
+ * Give up a hold that no close frame has met. False when one waits.
+ * @param {import('ws').WebSocket} socket
+ */
+export function dropPeerCloseHold(socket) {
+	const held = /** @type {any} */ (socket);
+	if (typeof held[MESSAGE_RUNS] === 'function') return false;
+	held[MESSAGE_RUNS] = undefined;
+	return true;
+}
+
 /** @param {import('ws').WebSocket} socket */
 export function releasePeerClose(socket) {
 	const held = /** @type {any} */ (socket);

@@ -12,7 +12,7 @@ import { isSet } from 'node:util/types';
 /* global ENV_PREFIX */
 import { WebSocket, WebSocketServer } from './ws-transport.js';
 import { normalizeDeflateOffer, releaseIdleCompression } from './ws-deflate.js';
-import { closeDrainOptions, endBehindCloseFrame, holdPeerClose, releasePeerClose, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
+import { closeDrainOptions, dropPeerCloseHold, endBehindCloseFrame, holdPeerClose, releasePeerClose, DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, normalizePeerClose, onPeerClose } from './ws-close.js';
 import { markShortHttpStatus, releaseHttpReadIfFull } from './read-turn.js';
 import { prepareUpgradeRefusal, forgetUpgradeRefusal, finishUpgradeRefusal, watchPendingUpgrade } from './upgrade-refusal.js';
 import {
@@ -83,7 +83,7 @@ import {
 	leaseGrantFrame, leaseReportedSaturation,
 	controlFrameTooLargeFrame, isControlFramePrefix, WIRE_CLOCK_SYNC_TAG
 } from '../wire.js';
-import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer, setImmediateTimer, microtask } from '../runtime.js';
+import { now, monotonicNow, processMonotonicNow, randomFloat, randomUuid, wallEpoch, setTimer, clearTimer, setIntervalTimer, setImmediateTimer } from '../runtime.js';
 import { createDeadlineQueue, createFixedDelayQueue } from '../utils/timing-wheel.js';
 import { emitOperationalEvent, diagnosticError, formatDiagnostic } from '../diagnostic.js';
 import { privateValueMetadata } from '../utils/observability-privacy.js';
@@ -117,7 +117,7 @@ import { dispatchIngressFrame, bindIngress, ingressOkFrame, ingressBoundFrame, i
 import { registerGameIngress, gameLaneClusterSafe, relayClientGame } from './game-ingress.js';
 import { WS_CURSOR_MOVE_DISPATCH, dispatchCursorMoveToMessageHook, registerCursorMoveIngress } from './cursor-ingress.js';
 import { markSocketClosing, registerSocket, unregisterSocket } from './topic-registry.js';
-import { wrapWebSocket } from './ws-facade.js';
+import { wrapWebSocket, beginBurst, endBurst } from './ws-facade.js';
 import { LogicalSubscriptionSet, guardSocketTopics, receivedTopics, subscribeRecorded } from '../utils/subscription-topics.js';
 import { platform, resolveSharedTopicOnSubscribe, flushCoalescedFor, hasUserSubscribeHook, sendSubscribed, sendSubscribeDenied as sendDenied, runSubscribeHook, runUserSubscribeGate, ALLOW_NON_ASCII_TOPICS } from './platform.js';
 import { beginResumeCapture, discardResumeCapture, flushResumeTopic, coveredSeqFor } from './resume-buffer.js';
@@ -2136,7 +2136,7 @@ function openConnection(rawWs, userData, requestId, connectionTraceContext = nul
 	const turns = new FrameTurns(rawWs, handleFrame);
 	/** @type {any} */ (rawWs)[FRAME_TURNS] = turns;
 	rawWs.on('message', (raw, isBinary) => {
-		if (turns.busy) turns.waiting.push(raw, isBinary);
+		if (turns.busy) turns.wait(raw, isBinary);
 		else handleFrame(raw, isBinary);
 	});
 
@@ -2205,6 +2205,7 @@ function rejectApplicationMessage(facade, rejection) {
 
 /** The frames of one connection that wait for the message before them. */
 const FRAME_TURNS = Symbol('frame-turns');
+const RESOLVED = Promise.resolve();
 
 /**
  * `ws` hands on all frames of one read in one go. A subscribe and an async
@@ -2220,15 +2221,37 @@ class FrameTurns {
 		this.busy = false;
 		/** @type {any[]} */
 		this.waiting = [];
+		this.at = 0;
 		// A tick queued by a microtask runs once no microtask is left.
 		this.next = () => {
 			this.busy = false;
-			let i = 0;
-			while (!this.busy && i < this.waiting.length) this.handle(this.waiting[i++], this.waiting[i++]);
-			this.waiting.splice(0, i);
-			if (!this.busy) releasePeerClose(this.rawWs);
+			try {
+				while (!this.busy && this.at < this.waiting.length) this.handle(this.waiting[this.at++], this.waiting[this.at++]);
+			} finally {
+				if (!this.busy) this.finish();
+			}
 		};
-		this.settle = () => { process.nextTick(this.next); }; // determinism-allow: orders the frames of a real socket
+		this.settle = () => {
+			// All frames of a read have been handed on by now. Without another one,
+			// or a close, there is nothing to keep in order.
+			if (this.waiting.length === 0 && dropPeerCloseHold(this.rawWs)) this.busy = false;
+			else process.nextTick(this.next); // determinism-allow: orders the frames of a real socket
+		};
+	}
+
+	/** @param {Buffer} raw @param {boolean} isBinary */
+	wait(raw, isBinary) {
+		if (this.waiting.length === 0) beginBurst();
+		this.waiting.push(raw, isBinary);
+	}
+
+	finish() {
+		if (this.waiting.length > 0) {
+			this.waiting = [];
+			this.at = 0;
+			endBurst();
+		}
+		releasePeerClose(this.rawWs);
 	}
 }
 
@@ -2238,7 +2261,8 @@ function finishBeforeNextFrame(rawWs) {
 	if (turns.busy) return;
 	turns.busy = true;
 	holdPeerClose(rawWs);
-	microtask(turns.settle);
+	// Cheaper than queueMicrotask, and a busy socket pays for it with each message.
+	RESOLVED.then(turns.settle);
 }
 
 /**

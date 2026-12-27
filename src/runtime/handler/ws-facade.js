@@ -30,8 +30,20 @@ const NOOP = () => {};
 let textTurn = 1;
 let turnScheduled = false;
 function advanceTextTurn() {
+	if (bursts > 0) return;
 	textTurn++;
 	turnScheduled = false;
+}
+
+// Reads whose frames are handled one after the other, each behind the microtasks of
+// the one before it. What they send is one turn, as when they are handled at once.
+// All of it runs before the event loop goes on, so nothing waits longer for it.
+let bursts = 0;
+export function beginBurst() { bursts++; }
+export function endBurst() {
+	if (--bursts > 0) return;
+	if (turnScheduled) advanceTextTurn();
+	if (flushScheduled) drainFlushQueue();
 }
 
 // One shared microtask flush queue across all corked sockets avoids allocating
@@ -40,6 +52,7 @@ function advanceTextTurn() {
 let flushQueue = [];
 let flushScheduled = false;
 function drainFlushQueue() {
+	if (bursts > 0) return;
 	flushScheduled = false;
 	const batch = flushQueue;
 	flushQueue = [];
