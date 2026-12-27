@@ -1802,6 +1802,9 @@
 		"file": "test/crdt-codec.test.js"
 	},
 	{
+		"file": "test/crdt-merge.test.js"
+	},
+	{
 		"file": "test/crdt-replica-pending-fuzz.test.js"
 	},
 	{
@@ -4517,6 +4520,9 @@
 		"file": "test/helpers/in-memory-vite-client.js"
 	},
 	{
+		"file": "test/helpers/struct-moves.js"
+	},
+	{
 		"file": "src/runtime/handler/liveness.js",
 		"adaptations": [
 			{
@@ -6205,6 +6211,9 @@
 		"file": "src/plugins/crdt/order.js"
 	},
 	{
+		"file": "src/plugins/crdt/merge.js"
+	},
+	{
 		"file": "src/plugins/crdt/parts.js"
 	},
 	{
@@ -6281,7 +6290,7 @@
 				"ours": "import { collectRequestHeaders, createRequest, isFramingHeader } from './runtime/utils/request-headers.js';\n"
 			},
 			{
-				"lead": "import { trackHttp, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';\n",
+				"lead": "import { trackHttp, closeLoopHold, onHttpAborted, FORBIDDEN_METHODS, send400, send405, endText, endBodyless, sendHandshakeRefusal, assertResponseStatus, refuseRequest, scanFraming, sendFramingRefusal } from './runtime/handler/http-helpers.js';\n",
 				"ours": "import { FORBIDDEN_METHODS, assertResponseStatus } from './runtime/handler/http-helpers.js';\nimport { createNodeApp, nodeListenSocket, trackHttp, onHttpAborted, send400, send405, endText, endBodyless, sendHandshakeRefusal, refuseRequest, scanFraming, sendFramingRefusal } from './internal/node-app.js';\n"
 			},
 			{
@@ -6403,12 +6412,24 @@
 			{
 				"lead": "\t\t\t\twhile (wsConnections.size > 0 && monotonicNow() < kickDeadline) {\n",
 				"ours": "\t\t\t\twhile ((wsConnections.size > 0 || (listenSocket.closingCount?.() ?? 0) > 0) && monotonicNow() < kickDeadline) {\n"
+			},
+			{
+				"lead": "\t\t\tif (!options.__app && closeLoopHold(res)) return;\n",
+				"ours": ""
 			}
 		]
 	},
 	{
 		"file": "src/runtime/error-registry.js",
 		"adaptations": [
+			{
+				"lead": "\tHTTP_LOOP_HELD: 'ADAPTER-ERR-HTTP-LOOP-HELD',\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tObject.freeze({\n\t\tid: ADAPTER_ERROR_IDS.HTTP_LOOP_HELD,\n\t\tcode: null,\n\t\tevent: 'http.loop-held',\n\t\tcomponent: 'runtime.http',\n\t\tseverity: 'warn',\n\t\temission: 'direct',\n\t\tproblemPrefix: 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.',\n\t\tmessagePrefix: direct('runtime.http', 'http.loop-held', 'warn', 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.'),\n\t\tcause: 'uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. For more than 25 ms and 64 requests in a row, this connection was the only one served. Only a client that sends requests without waiting for the answers does that, or one that sends a request body in thousands of tiny chunks. Browsers and proxies do not.',\n\t\tconsequence: 'That connection was closed without a further answer. Every other connection goes on.',\n\t\tautomaticRecovery: 'None is needed. A client that connects again and sends the same way is closed again.',\n\t\tnextAction: 'If the client is your own script or load test, let it wait for the answers before it sends more, and send bodies in chunks of 1 KiB or more. If it is a stranger who keeps coming back, limit the connections of an address in the firewall or put a proxy in front.',\n\t\tsources: Object.freeze(['src/runtime/handler/http-helpers.js']),\n\t\tanchor: 'adapter-err-http-loop-held',\n\t\thelp: 'docs/errors.md#adapter-err-http-loop-held'\n\t}),\n",
+				"ours": ""
+			},
 			{
 				"lead": " * - `composed` - emitOperationalDiagnostic(), whose message reads\n *                `<event>: <problem>` inside the diagnostic line.\n * - `direct`   - emitOperationalEvent() with a literal message, so the line\n *                carries the message with no event repetition.\n * - `head`     - only the line head is invariant; severity and message vary by\n *                call site, so the prefix stops where the variation begins.\n * - `console`  - a plain console line with no diagnostic head, printed through\n *                adapterConsoleLine() so the emitted text IS the registry's\n *                prefix plus the call-site detail and the stable ID tag. These\n *                are the consequential failures that never enter the\n *                diagnostic-event pipeline (primary-thread and once-per-worker\n *                guidance lines), indexed so the text an operator saw resolves\n *                here like every other failure.\n",
 				"ours": " * - `direct`   - emitOperationalEvent(), which prints\n *                `[svelte-adapter-ws] <event>: <message>` plus an attributes\n *                JSON tail.\n * - `head`     - only the formatDiagnostic line head is invariant; severity\n *                and message vary by call site, so the prefix stops where the\n *                variation begins.\n * - `console`  - a plain console line printed through adapterConsoleLine()\n *                so the emitted text IS the registry's prefix plus the\n *                call-site detail and the stable ID tag.\n"
@@ -6795,7 +6816,7 @@
 		"file": "src/runtime/utils/tls-reload.js",
 		"adaptations": [
 			{
-				"lead": "// TLS certificate hot-reload (on by default for a TLS server; SSL_WATCH=0 opts\n// out). When a renewed cert lands on disk (certbot, cert-manager), a debounced\n// directory watch re-reads it and swaps the served cert without re-binding the\n// listen socket: the renewed cert is registered as uWS SNI server names for its\n// host(s) (auto-discovered from the SAN), so new TLS handshakes matching the\n// SNI get the fresh cert while in-flight connections survive.\n",
+				"lead": "// TLS certificate hot-reload (on by default for a TLS server; SSL_WATCH=0 opts\n// out). When a renewed cert lands on disk (certbot, cert-manager), a debounced\n// directory watch re-reads it and swaps the served cert without re-binding the\n// listen socket: the renewed cert is registered as uWS SNI server names for its\n// host(s) (auto-discovered from the SAN), so new TLS handshakes matching the\n// SNI get the fresh cert.\n//\n// WebSockets and the connections of clients without SNI live through every\n// renewal. HTTP connections under a server name live through the first one, which\n// only adds names. A later one has to remove them, and uWS frees the router of a\n// name with it, so the caller ends the connections that use it right before that\n// (named-connections.js).\n",
 				"ours": "// Cluster-primary TLS certificate hot-reload: the watch-and-broadcast half.\n"
 			},
 			{
@@ -6885,6 +6906,22 @@
 			{
 				"lead": " * The primary also refreshes its own view of the cert's identity (fingerprint +\n * hosts) for observability; a cert that fails to parse is reported via\n * `onError` and the previous state is kept (workers validate independently and\n * keep serving the previous cert). The per-worker post is best-effort (a worker\n * mid-exit may throw).\n",
 				"ours": " * The primary also refreshes its own view of the cert's identity (fingerprint\n * + hosts + expiry) for observability; a cert that fails to parse is reported\n * via `onError` and the previous state is kept (workers validate independently\n * and keep serving the previous cert). The per-worker post is best-effort (a\n * worker mid-exit may throw).\n"
+			},
+			{
+				"lead": " * uWS frees the old router at once, also under a connection that still uses it.\n * `ready` is called after the validation and right before the app is touched: it\n * ends those connections, or puts the change off by returning false.\n *\n",
+				"ours": ""
+			},
+			{
+				"lead": " * @param {() => boolean} [ready]\n * @returns {{ hosts: string[], fingerprint: string | null, changed: boolean, waiting?: boolean }}\n",
+				"ours": " * @returns {{ hosts: string[], fingerprint: string, changed: boolean }}\n"
+			},
+			{
+				"lead": "applyServerNames(app, source, prev, ready) {",
+				"ours": "applyServerNames(app, source, prev) {"
+			},
+			{
+				"lead": "\tif (ready && !ready()) return { hosts: prevHosts, fingerprint: prevFingerprint, changed: false, waiting: true };\n",
+				"ours": ""
 			}
 		]
 	},
@@ -7833,6 +7870,14 @@
 			{
 				"lead": "\n\tit('acceptor cluster mode: the broadcast reload swaps the cert on the worker contexts that terminate TLS', async () => {\n\t\t// The primary registers NO server names and never touches its acceptor\n\t\t// app's TLS context - the design rests on the handshakes terminating on\n\t\t// the CHILD worker app contexts. This proves that empirically: if the\n\t\t// acceptor app terminated TLS, the fingerprint below could never flip\n\t\t// (nothing reloads the acceptor context anymore).\n\t\texpect(built, 'fixture build must succeed for this integration test').toBe(true);\n\n\t\tconst liveCrt = join(dir, 'live-acceptor.crt');\n\t\tconst liveKey = join(dir, 'live-acceptor.key');\n\t\tcopyFileSync(certs.A.crt, liveCrt);\n\t\tcopyFileSync(certs.A.key, liveKey);\n\n\t\tconst port = await freePort();\n\t\tlet out = '';\n\t\tconst listening = await new Promise((resolve) => {\n\t\t\tchild = spawn(process.execPath, [builtEntry], {\n\t\t\t\tcwd: fixtureDir,\n\t\t\t\tstdio: ['ignore', 'pipe', 'pipe'],\n\t\t\t\t// SSL_WATCH again unset: the cluster default must be safe too.\n\t\t\t\tenv: childEnv({\n\t\t\t\t\tHOST: '127.0.0.1',\n\t\t\t\t\tPORT: String(port),\n\t\t\t\t\tSSL_CERT: liveCrt,\n\t\t\t\t\tSSL_KEY: liveKey,\n\t\t\t\t\tSSL_RELOAD_DEBOUNCE_MS: '100',\n\t\t\t\t\tCLUSTER_WORKERS: '2',\n\t\t\t\t\tCLUSTER_MODE: 'acceptor'\n\t\t\t\t})\n\t\t\t});\n\t\t\t// 'Acceptor listening' prints when the FIRST worker registers; wait for\n\t\t\t// BOTH workers' registration lines too, so the cert swap below cannot\n\t\t\t// land while worker 2 is still pre-arm - the pass/fail boundary must be\n\t\t\t// the design, not scheduler luck.\n\t\t\tconst ready = (s) => s.includes('Acceptor listening on https://')\n\t\t\t\t&& (s.match(/Worker thread \\d+ registered/g) || []).length >= 2;\n\t\t\tconst scan = (buf) => {\n\t\t\t\tout += buf.toString();\n\t\t\t\tif (ready(out)) resolve(true);\n\t\t\t};\n\t\t\tchild.stdout.on('data', scan);\n\t\t\tchild.stderr.on('data', scan);\n\t\t\tchild.on('exit', () => resolve(ready(out)));\n\t\t\tsetTimeout(() => resolve(ready(out)), 20000);\n\t\t});\n\t\texpect(listening, `cluster never reached listening with both workers registered.\\n--- server output ---\\n${out}`).toBe(true);\n\n\t\t// Boot: SNI-matched requests are served (nothing registered - lazy), and\n\t\t// the boot cert is what the child contexts serve.\n\t\tconst bootSni = await httpsGet(port, '/healthz', true);\n\t\texpect(bootSni.status).toBe(200);\n\t\texpect(await servedFingerprint(port, true)).toBe(certs.A.fingerprint);\n\n\t\t// Renew on disk: the primary's directory watch fires the cluster\n\t\t// broadcast; every worker fingerprint-gates and swaps its own context.\n\t\tcopyFileSync(certs.B.crt, liveCrt);\n\t\tcopyFileSync(certs.B.key, liveKey);\n\t\t// The acceptor distributes connections across both workers and each swaps\n\t\t// independently on the broadcast, so require a RUN of consecutive fresh\n\t\t// handshakes on the renewed cert - every worker swapped, not just the one\n\t\t// a single probe happened to land on.\n\t\tlet consecutive = 0;\n\t\tconst deadline = Date.now() + 20000;\n\t\twhile (consecutive < 6 && Date.now() < deadline) {\n\t\t\tif (await servedFingerprint(port, true).catch(() => null) === certs.B.fingerprint) {\n\t\t\t\tconsecutive++;\n\t\t\t} else {\n\t\t\t\tconsecutive = 0;\n\t\t\t\tawait sleep(200);\n\t\t\t}\n\t\t}\n\t\texpect(consecutive, `renewed cert was never served by every worker.\\n--- server output ---\\n${out}`).toBe(6);\n\n\t\tconst postSwap = await httpsGet(port, '/healthz', true);\n\t\texpect(postSwap.status).toBe(200);\n\t\texpect(await wssUpgrades(port)).toBe(true);\n\t}, 120000);\n",
 				"ours": ""
+			},
+			{
+				"lead": "import { Agent, request as httpsRequest } from 'node:https';\n",
+				"ours": "import { request as httpsRequest } from 'node:https';\n"
+			},
+			{
+				"lead": "\n\t/** A client that asks twice a second and stays on its connection as long as the server lets it. */\n\tasync function steadyClient(port, sni) {\n\t\tconst agent = new Agent({ keepAlive: true, maxSockets: 1 });\n\t\tconst sockets = new Set();\n\t\tconst get = (pathName) => new Promise((resolve, reject) => {\n\t\t\tconst req = httpsRequest({ host: '127.0.0.1', port, path: pathName, agent, rejectUnauthorized: false, servername: sni ? 'localhost' : '' }, (res) => {\n\t\t\t\tres.resume();\n\t\t\t\tres.on('end', () => resolve(res.statusCode));\n\t\t\t\tres.on('error', reject);\n\t\t\t});\n\t\t\treq.on('socket', (socket) => sockets.add(socket));\n\t\t\treq.on('error', reject);\n\t\t\treq.end();\n\t\t});\n\t\texpect(await get('/healthz')).toBe(200);\n\t\tconst timer = setInterval(() => get('/healthz').catch(() => {}), 500);\n\t\tconst [first] = sockets;\n\t\treturn { get, ended: () => first.destroyed, stop() { clearInterval(timer); agent.destroy(); } };\n\t}\n\n\tit.each([1, 2])('ends the HTTP connections of a server name before a later renewal removes it, and no others (%i workers)', async (workers) => {\n\t\tconst root = mkdtempSync(join(dir, 'again-'));\n\t\tconst paths = { crt: join(root, 'site.pem'), key: join(root, 'site.key') };\n\t\tconst renew = (cert) => {\n\t\t\tfor (const half of ['key', 'crt']) {\n\t\t\t\tcopyFileSync(cert[half], join(root, 'new'));\n\t\t\t\trenameSync(join(root, 'new'), paths[half]);\n\t\t\t}\n\t\t};\n\t\trenew(certs.A);\n\t\tconst server = await boot({ SSL_CERT: paths.crt, SSL_KEY: paths.key }, workers);\n\t\tconst clients = [];\n\t\tconst some = async (sni) => {\n\t\t\tconst added = await Promise.all(Array.from({ length: 6 }, () => steadyClient(server.port, sni)));\n\t\t\tclients.push(...added);\n\t\t\treturn added;\n\t\t};\n\t\tconst ended = (list) => list.map((client) => client.ended());\n\t\tconst all = (value) => Array(6).fill(value);\n\t\tconst holding = (client, ms) => {\n\t\t\tconst begun = server.count('[slow-hold] holding');\n\t\t\tconst answer = client.get('/slow-hold?ms=' + ms);\n\t\t\tanswer.catch(() => {});\n\t\t\treturn expect.poll(() => server.count('[slow-hold] holding'), { timeout: 5000 }).toBeGreaterThan(begun).then(() => ({ answer }));\n\t\t};\n\t\tconst ws = new WebSocket(`wss://127.0.0.1:${server.port}/ws`, { servername: 'localhost', rejectUnauthorized: false });\n\t\tlet later = null;\n\t\ttry {\n\t\t\t// The first renewal removes nothing, so nobody notices it.\n\t\t\tawait once(ws, 'open');\n\t\t\tconst old = await some(true);\n\t\t\tconst waiting = await steadyClient(server.port, true);\n\t\t\tclients.push(waiting);\n\t\t\tconst download = await holding(waiting, 3000);\n\t\t\trenew(certs.B);\n\t\t\tawait expectServed(server, certs.B);\n\t\t\texpect(await download.answer).toBe(200);\n\n\t\t\tlater = new WebSocket(`wss://127.0.0.1:${server.port}/ws`, { servername: 'localhost', rejectUnauthorized: false });\n\t\t\tawait once(later, 'open');\n\t\t\tconst talks = async (socket, topic) => {\n\t\t\t\tconst reply = once(socket, 'message');\n\t\t\t\tsocket.send(JSON.stringify({ type: 'subscribe', topic, ref: 1 }));\n\t\t\t\texpect(String((await reply)[0])).toContain('subscribed');\n\t\t\t};\n\t\t\tconst named = await some(true);\n\t\t\tconst plain = await some(false);\n\t\t\t// Names are not removed in the first 16 seconds after the first renewal.\n\t\t\tawait sleep(17000);\n\t\t\texpect(ended([...named, ...plain, ...old])).toEqual([...all(false), ...all(false), ...all(false)]);\n\n\t\t\t// One that ends soon is waited for.\n\t\t\tconst page = await holding(named[0], 2000);\n\t\t\trenew(certs.A);\n\t\t\texpect(await page.answer).toBe(200);\n\t\t\tawait expectServed(server, certs.A);\n\t\t\tawait expect.poll(() => ended(named), { timeout: 5000 }).toEqual(all(true));\n\n\t\t\tconst next = await some(true);\n\t\t\t// One that lasts longer than 10 seconds is not.\n\t\t\tconst endless = await holding(next[0], 40000);\n\t\t\tconst started = Date.now();\n\t\t\trenew(certs.B);\n\t\t\tawait expect(endless.answer).rejects.toThrow();\n\t\t\texpect(Date.now() - started).toBeGreaterThan(9000);\n\t\t\tawait expectServed(server, certs.B);\n\t\t\tawait expect.poll(() => ended(next), { timeout: 5000 }).toEqual(all(true));\n\n\t\t\texpect(ended([...plain, ...old])).toEqual([...all(false), ...all(false)]);\n\t\t\tawait talks(ws, 'first');\n\t\t\tawait talks(later, 'second');\n\t\t\texpect(await httpsGet(server.port, '/', true).then((r) => r.status)).toBe(200);\n\t\t\texpect([child?.exitCode, child?.signalCode], server.output()).toEqual([null, null]);\n\t\t} finally {\n\t\t\tfor (const client of clients) client.stop();\n\t\t\tws.terminate();\n\t\t\tlater?.terminate();\n\t\t}\n\t}, 120000);\n",
+				"ours": ""
 			}
 		]
 	},
@@ -8100,6 +8145,14 @@
 			{
 				"lead": "\t\t\tsince = clock();\n\t\t\tturnBytes = 0;\n",
 				"ours": "\t\t\tsince = clock();\n\t\t\t// Four connections fill a turn just below TURN_BYTES, so long turns right\n\t\t\t// behind each other count as one when each took SHARED_BYTES.\n\t\t\tcarried = since - ended < LOOP_HOLD_MS ? carried + turnBytes : 0;\n\t\t\tturnBytes = 0;\n"
+			},
+			{
+				"lead": "/** What one HTTP request counts. Everything below is in this unit. */\nexport const REQUEST_COST = 32;\n\n/** 32 requests, how many are handled between two looks. */\nconst LOOK_COST = 1024;\n\n/**\n * 64 requests. A connection with fewer in one turn stays, however slow they are:\n * the few clients that do not wait for each answer send about ten ahead.\n */\nconst HOLD_LOOKS = 2;\n\n/**\n * How long one connection may have a turn of the loop to itself with its requests.\n * A visitor who connects waits for two turns, one to be let in and one to be read.\n */\nexport const REQUEST_HOLD_MS = 25;\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n/**\n * The same for HTTP, where the parser hands over request after request of one\n * connection. Browsers and proxies wait for each answer, so a connection of theirs has one\n * request in a turn of the loop, however many visitors it carries. The limits\n * can therefore be much lower than for WebSockets.\n *\n * A response does not say which connection it belongs to. A look asks for the port,\n * and only when that is the one of the look before for the address, the clock and an\n * immediate that tells when the turn is over, as those cost more. All requests a\n * connection has in one turn come one after the other, so the same peer at two looks\n * in one turn means that everything in between was its own.\n *\n * @param {() => number} [clock]\n * @param {(callback: () => void) => unknown} [immediate]\n */\nexport function createRequestHold(clock = monotonicNow, immediate = setImmediateTimer) {\n\tlet sum = 0;\n\tlet looks = 0;\n\tlet port = 0;\n\tlet address = '';\n\tlet since = 0;\n\tlet waiting = false;\n\tconst turned = () => { waiting = false; };\n\n\tconst look = (/** @type {{ getRemotePort(): number, getRemoteAddress(): ArrayBuffer }} */ res) => {\n\t\tsum = 0;\n\t\tconst last = port;\n\t\tport = res.getRemotePort();\n\t\tif (port !== last) {\n\t\t\taddress = '';\n\t\t\treturn false;\n\t\t}\n\t\tconst from = Buffer.from(res.getRemoteAddress()).toString('latin1');\n\t\tif (waiting && from === address) return ++looks >= HOLD_LOOKS && clock() - since >= REQUEST_HOLD_MS;\n\t\taddress = from;\n\t\tlooks = 0;\n\t\tsince = clock();\n\t\tif (!waiting) {\n\t\t\twaiting = true;\n\t\t\timmediate(turned);\n\t\t}\n\t\treturn false;\n\t};\n\n\treturn (/** @type {any} */ res, /** @type {number} */ cost) => {\n\t\tsum += cost;\n\t\treturn sum >= LOOK_COST && look(res);\n\t};\n}\n",
+				"ours": "\n// HTTP has no such guard here. Every connection has a turn again after the 2 MiB, so\n// requests in a row do not keep the loop inside one read.\n"
 			}
 		]
 	},

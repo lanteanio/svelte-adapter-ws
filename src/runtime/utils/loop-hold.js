@@ -97,3 +97,6 @@ export function createLoopHold(clock = monotonicNow, immediate = setImmediateTim
 		}
 	};
 }
+
+// HTTP has no such guard here. Every connection has a turn again after the 2 MiB, so
+// requests in a row do not keep the loop inside one read.
