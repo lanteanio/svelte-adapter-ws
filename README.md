@@ -6,6 +6,8 @@
 
 <h1 align="center">svelte-adapter-ws</h1>
 
+Early version. We recommend [svelte-adapter-uws](https://www.npmjs.com/package/svelte-adapter-uws) for production until svelte-adapter-ws reaches 0.6.0.
+
 <p align="center">Serve SvelteKit pages and WebSockets on one Node.js port with ws and no required native addon.</p>
 
 <p align="center"><a href="https://svelte-realtime.dev/docs/ecosystem/adapter/ws">Docs</a> | <a href="https://svelte-realtime.dev/tutorial">Tutorial</a> | <a href="https://svelte-realtime-demo.lantean.io/">Live demo</a></p>
