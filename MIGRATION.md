@@ -96,10 +96,9 @@ SSL_SNI_HOSTS=example.com,www.example.com
 ```
 
 Omit `SSL_SNI_HOSTS` to derive renewal names from the certificate. If you set
-it, list names separated by commas. Only the certificate directory triggers
-reloads. When the key lives elsewhere, install the matching key before
-replacing the certificate. Restart to replace the default certificate used
-by clients without matching SNI.
+it, list names separated by commas. The order in which you replace the
+certificate and the key does not matter, also in two folders. Restart to
+replace the default certificate used by clients without matching SNI.
 
 TLS 1.2 now requires ECDHE and AEAD by default. Older clients that rely on
 CBC or static RSA suites may fail to connect. Upgrade those clients or

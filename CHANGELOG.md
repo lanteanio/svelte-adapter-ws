@@ -725,8 +725,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 #### Upgrading from 0.0.1
 
 - [TLS](./MIGRATION.md#configure-one-tls-certificate-and-key) loads one
-  certificate and key pair. Install the key first during renewal because
-  only the certificate directory is watched. TLS 1.2 requires ECDHE and
+  certificate and key pair. TLS 1.2 requires ECDHE and
   AEAD by default. Check `SSL_CIPHER_POLICY` for legacy clients.
 - Startup fails if `TRUSTED_PROXIES` contains only commas or spaces.
   Supply proxy addresses or ranges. Use a string for `envPrefix` and
