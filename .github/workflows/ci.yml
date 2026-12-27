@@ -136,6 +136,8 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Restart after a wedged worker and a primary kill
         run: npm run drill:respawner
+      - name: Repeat it with the server as process 1, as in a container
+        run: sudo -E env "PATH=$PATH" node scripts/drill-respawner.js --pid1
 
   kit3:
     name: SvelteKit 3 application (${{ matrix.os }})

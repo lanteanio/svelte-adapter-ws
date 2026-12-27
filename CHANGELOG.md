@@ -1039,7 +1039,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A container that runs `node build` as its first process with `CLUSTER_WORKERS` is
   restarted when a worker hangs or has used up its restarts. The server could not
   kill itself there and went on with connections that hang. See
-  Deploying with Docker.
+  [process 1 of a container](./docs/deployment.md#process-1-of-a-container).
 - With three or more workers, or after a worker has ended, the `_sum` values and
   fractional counters of `platform.metricsSnapshot()` no longer fall by a rounding
   error, which Prometheus read as a restart and showed as a peak.

@@ -6780,7 +6780,7 @@
 			},
 			{
 				"lead": "\t\tmessagePrefix: '[primary] worker ',\n\t\tcause: 'A worker was asked to exit and had not done so within the exit grace period, so the primary killed the WHOLE PROCESS with SIGKILL. A wedged worker cannot close itself, and worker.terminate() would abort the process anyway. As process 1 of a container, where Linux ignores that signal, it aborts instead: a native stack trace from Node follows in the log and the exit code is 139 on x86-64, not 137. That is this event and no crash of its own.',\n",
-				"ours": "\t\tmessagePrefix: '[svelte-adapter-ws/runtime.primary] worker ',\n\t\tcause: 'A worker was asked to exit and had not done so within the exit grace period, so the primary killed the WHOLE PROCESS with SIGKILL. A wedged worker cannot close itself, and the family resolves a wedged worker by process death rather than by terminating the one thread.',\n"
+				"ours": "\t\tmessagePrefix: '[svelte-adapter-ws/runtime.primary] worker ',\n\t\tcause: 'A worker was asked to exit and had not done so within the exit grace period, so the primary killed the WHOLE PROCESS with SIGKILL. A wedged worker cannot close itself, and the family resolves a wedged worker by process death rather than by terminating the one thread. As process 1 of a container, where Linux ignores that signal, it aborts instead: a native stack trace from Node follows in the log and the exit code is 139 on x86-64, not 137. That is this event and no crash of its own.',\n"
 			},
 			{
 				"lead": "\t\tsources: Object.freeze(['src/runtime/handler/platform.js', 'src/testing.js']),\n",

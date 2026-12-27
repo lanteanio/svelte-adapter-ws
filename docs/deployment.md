@@ -148,6 +148,13 @@ systemctl enable --now my-app
 The container configuration opens one port for each copy, on the machine itself
 only, for a proxy in front of it.
 
+<a id="process-1-of-a-container"></a>
+With `CLUSTER_WORKERS`, a worker that hangs ends the whole process, so that Docker or an
+orchestrator restarts it. As process 1 of a container, for example with
+`CMD ["node", "build"]`, Linux ignores the signal for that. The server then aborts, which
+prints a stack trace from Node and gives exit code 139 on x86-64 instead of 137. `init: true`
+in Compose or `docker run --init` puts a small init process in front, and it ends as usual.
+
 On Linux, run `npm run drill:respawner` to
 verify recovery after a worker wedges and after the primary process is killed.
 The drill uses its own token-protected fixture and checks that each replacement

@@ -258,8 +258,9 @@ verbatim, only receivers decode) with postMessage as the fallback and
 control lane; per-peer spill ceilings quarantine a worker that stops
 draining, and a sender-side frame ceiling refuses the pathological
 publish at its source. The primary heartbeats the fleet, escalates a
-wedged worker through the clean-exit protocol (terminating just that
-thread after the grace), respawns crashed slots under per-slot
+wedged worker through the clean-exit protocol (a worker that stays blocked
+past the grace ends the whole process, with all connections, for the
+supervisor to restart), respawns crashed slots under per-slot
 exponential backoff with a stable-uptime budget reset, owns the TLS
 cert-directory watch (workers swap their own contexts on its
 broadcast), and drains readiness fleet-wide before the shutdown delay.
