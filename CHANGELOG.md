@@ -82,10 +82,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   a limit and make the client's own next edit too complex to apply on every sync; at most
   about a thousand deletes may wait now, as at most 1,024 structs already may. See
   [out-of-order updates](./docs/plugins.md).
-- One delete that covers a long list no longer stops the CRDT authority. A list built of
-  many small pieces was merged piece by piece when it was deleted, which costs the square
-  of its length, seconds for a list of a hundred thousand items from a single small
-  update. Such a delete is now merged in one pass over the list.
+- One delete that covers a long list no longer stops the CRDT authority, nor the pages
+  that have the document open. A list built of many small pieces was merged piece by piece
+  when it was deleted, which costs the square of its length - seconds for a list of a
+  hundred thousand items. Such a delete is now merged in one pass over the list, also when
+  it deletes a container with the list in it, when the user of the page made it, or when a
+  sync brings it. A `Y.Doc` of your own, filled with `applySyncAnswer`, still merges the way
+  Yjs does.
+  See [deletes over a long list](./docs/plugins.md#byte-budgets-and-atomic-admission).
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
   against the budget of the update. The value of the key does not change.
