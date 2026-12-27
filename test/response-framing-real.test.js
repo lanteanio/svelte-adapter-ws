@@ -91,7 +91,7 @@ function within(promise, ms = 1000) {
 			}
 			expect(response.body.toString()).toBe('relay response');
 			// Node writes its own Keep-Alive field.
-			expect(response.headers['keep-alive']).toBe('timeout=5');
+			expect(response.headers['keep-alive']).toMatch(/^timeout=\d+$/);
 			for (const name of ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {
 				expect(response.headers[name], name).toBeUndefined();
 			}

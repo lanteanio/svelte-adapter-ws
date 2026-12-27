@@ -15,7 +15,7 @@ export { trace } from './tracing.js';
 import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
 import { installHttpReads } from './handler/proxy-protocol.js';
-import { closeStalledResponses } from './handler/stalled-responses.js';
+import { closeIdleConnectionsLate, closeStalledResponses } from './handler/stalled-responses.js';
 import path from 'node:path';
 import { isMainThread, threadId, workerData } from 'node:worker_threads';
 import { env } from './env.js';
@@ -293,6 +293,7 @@ applyShouldUpgradeCallback(server, shouldUpgradeCallback);
 // The body reader closes a connection that is too slow, and headersTimeout
 // stays. Set here, because the option would switch that one off as well.
 server.requestTimeout = 0;
+closeIdleConnectionsLate(server);
 installHttpReads(server, proxy_protocol, WS_ENABLED);
 // A client that stops reading keeps its connection for a minute.
 closeStalledResponses(server, WS_ENABLED);

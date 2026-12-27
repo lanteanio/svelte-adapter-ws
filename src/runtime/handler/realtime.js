@@ -3607,7 +3607,8 @@ export function serveWsPathGet(req, res, pathname, search) {
 			send400(res, true);
 			return true;
 		}
-		endText(res, 426, { upgrade: 'websocket', connection: 'Upgrade', 'content-type': 'text/plain' }, 'WebSocket upgrade required');
+		// Node adds no `close` to a Connection field of ours, and would keep the connection.
+		endText(res, 426, { upgrade: 'websocket', connection: res.shouldKeepAlive ? 'Upgrade' : 'Upgrade, close', 'content-type': 'text/plain' }, 'WebSocket upgrade required');
 		return true;
 	}
 	if (negotiateRejection(headerValue(req, 'accept'), headerValue(req, 'upgrade')) === 'html') {

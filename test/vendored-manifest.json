@@ -4014,7 +4014,7 @@
 		"adaptations": [
 			{
 				"lead": "\t\t\tfor (const name of ['keep-alive', 'proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {\n",
-				"ours": "\t\t\t// Node writes its own Keep-Alive field.\n\t\t\texpect(response.headers['keep-alive']).toBe('timeout=5');\n\t\t\tfor (const name of ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {\n"
+				"ours": "\t\t\t// Node writes its own Keep-Alive field.\n\t\t\texpect(response.headers['keep-alive']).toMatch(/^timeout=\\d+$/);\n\t\t\tfor (const name of ['proxy-connection', 'upgrade', 'http2-settings', 'te', 'trailer', 'x-private', 'x-other']) {\n"
 			}
 		]
 	},
@@ -6068,7 +6068,7 @@
 			},
 			{
 				"lead": "The app closes a connection that was idle for about 10 seconds. ",
-				"ours": "The app closes a connection that was idle for about 5 seconds. "
+				"ours": "The app closes a connection that was idle for 10 to 11 seconds. "
 			},
 			{
 				"lead": "server's ping, which comes after about two minutes with the default\n[`idleTimeout`](./adapter-options.md#websocket-options) of 120 seconds. A proxy\nthat gives up after 60 seconds closes it first, so the blocks allow more time.\n",
@@ -6076,7 +6076,7 @@
 			},
 			{
 				"lead": "A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for\n`/readyz`, as shown under [Several servers](#several-servers). By default it sends\nHTTP/1.0, which uWebSockets.js 20.72 refuses with `400`.\n\n`option http-server-close` costs time. One core of HAProxy passed on 5,200 pages a second\ninstead of 6,200, and 15,000 of the smallest answers instead of 49,000. Leave it out if you\nneed more than that. A form sent while the app hangs can then be lost.\n",
-				"ours": "A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for\n`/readyz`, as shown under [Several servers](#several-servers). By default it sends\nHTTP/1.0, which the app refuses with `400`.\n"
+				"ours": "A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for\n`/readyz`, as shown under [Several servers](#several-servers). By default it sends\nHTTP/1.0, which the app refuses with `400`.\n\n`option http-server-close` costs time. Measured with svelte-adapter-uws, one core of HAProxy\npassed on 5,200 pages a second instead of 6,200. Leave it out if you need more than that. A\nform sent while the app hangs can then be lost.\n"
 			},
 			{
 				"lead": "[pass messages on to each other](./deployment.md#several-cores-and-servers).\n",

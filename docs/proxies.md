@@ -37,7 +37,7 @@ send it ahead of the next answer for the same page, so the browser starts loadin
 before the page arrives. The header can grow long, so check the header limits of
 the proxy. The server sends no 103 itself.
 
-The app closes a connection that was idle for about 5 seconds. The blocks let the
+The app closes a connection that was idle for 10 to 11 seconds. The blocks let the
 proxy give up such a connection after 4 seconds. Otherwise the app can close it just
 when the proxy sends the next request on it. That happens when the app hangs for some
 seconds, and a form sent at that moment is answered with 502.
@@ -185,6 +185,10 @@ HAProxy reads the certificate and the private key from one file. Create it with
 A health check (`option httpchk`) has to send HTTP/1.1 with a `Host` header and ask for
 `/readyz`, as shown under [Several servers](#several-servers). By default it sends
 HTTP/1.0, which the app refuses with `400`.
+
+`option http-server-close` costs time. Measured with svelte-adapter-uws, one core of HAProxy
+passed on 5,200 pages a second instead of 6,200. Leave it out if you need more than that. A
+form sent while the app hangs can then be lost.
 
 `timeout server` also limits how long a streamed response may stay silent.
 

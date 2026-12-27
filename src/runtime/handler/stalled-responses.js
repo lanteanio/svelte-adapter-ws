@@ -7,11 +7,28 @@
 // at all connections every few seconds costs a request nothing.
 
 import { Server as HttpServer } from 'node:http';
-import { clearIntervalTimer, monotonicNow, setIntervalTimer } from '../runtime.js';
+import { clearIntervalTimer, monotonicNow, setImmediateTimer, setIntervalTimer } from '../runtime.js';
 
 const LOOK_MS = 10_000;
+/** How long a connection stays open between two requests. Node adds a second. */
+const IDLE_MS = 10_000;
 /** How long nothing may leave the socket while something waits for it. */
 const STALL_MS = 60_000;
+
+/**
+ * A proxy that gives up an idle connection after some seconds must do so before the
+ * server does, or it sends the next request into a connection that has just closed.
+ * After a request has held the event loop, the timers run before what has arrived
+ * meanwhile is read, so an idle connection is closed only after a look at that.
+ * @param {import('node:http').Server | import('node:https').Server} server
+ */
+export function closeIdleConnectionsLate(server) {
+	server.keepAliveTimeout = IDLE_MS;
+	server.on('timeout', (socket) => {
+		const read = socket.bytesRead;
+		setImmediateTimer(() => { if (socket.bytesRead === read) socket.destroy(); });
+	});
+}
 
 /**
  * @param {import('node:http').Server | import('node:https').Server} server

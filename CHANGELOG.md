@@ -1666,6 +1666,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   used to fail the bundled-handler check.
 - A transient presence field such as `typing` that is set in the same moment as a join
   reaches the other members. They did not hear of it before its next change.
+- An idle connection stays open for 10 to 11 seconds instead of 6, as on svelte-adapter-uws,
+  and a request that arrives while the app hangs is answered. Behind the documented
+  [proxies](./docs/proxies.md) a form sent at such a moment got a 502.
+- A plain request to the WebSocket path that asks for `Connection: close` ends the connection.
+  It stayed open for some seconds.
 - A second `SIGTERM` or `SIGINT` closes the open connections before the process ends. On
   Windows a client that had not read its answer yet lost it and got `ECONNRESET`.
 
