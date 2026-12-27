@@ -1802,6 +1802,9 @@
 		"file": "test/crdt-codec.test.js"
 	},
 	{
+		"file": "test/crdt-merge.test.js"
+	},
+	{
 		"file": "test/crdt-replica-pending-fuzz.test.js"
 	},
 	{
@@ -4517,6 +4520,9 @@
 		"file": "test/helpers/in-memory-vite-client.js"
 	},
 	{
+		"file": "test/helpers/struct-moves.js"
+	},
+	{
 		"file": "src/runtime/handler/liveness.js",
 		"adaptations": [
 			{
@@ -6194,6 +6200,9 @@
 	},
 	{
 		"file": "src/plugins/crdt/order.js"
+	},
+	{
+		"file": "src/plugins/crdt/merge.js"
 	},
 	{
 		"file": "src/plugins/crdt/parts.js"
