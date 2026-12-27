@@ -395,7 +395,10 @@ the limit of Node, so Node's own flag sets it:
 node --max-http-header-size=32768 build
 ```
 
-`NODE_OPTIONS=--max-http-header-size=32768` does the same.
+`NODE_OPTIONS=--max-http-header-size=32768` does the same, and so does
+`UWS_HTTP_MAX_HEADERS_SIZE=32768`, the variable of svelte-adapter-uws. It wins over
+the flag. `envPrefix` does not apply to its name, and a value that is not a positive
+whole number stops the start.
 
 ## HTTP response streams
 

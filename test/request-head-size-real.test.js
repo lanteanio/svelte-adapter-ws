@@ -2,6 +2,7 @@
 // the process starts, so each case is a process of its own.
 
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -54,12 +55,23 @@ describe('size of a request head', () => {
 		['nothing set', {}, 16384],
 		['two workers', { CLUSTER_WORKERS: '2' }, 16384],
 		['a limit of the operator', { NODE_OPTIONS: '--max-http-header-size=32768' }, 32768],
+		['the variable of uWebSockets.js', { UWS_HTTP_MAX_HEADERS_SIZE: '32768' }, 32768],
+		['the variable in two workers, over the flag', { CLUSTER_WORKERS: '2', UWS_HTTP_MAX_HEADERS_SIZE: '20000', NODE_OPTIONS: '--max-http-header-size=32768' }, 20000],
 		['two workers and a limit of the operator', { CLUSTER_WORKERS: '2', NODE_OPTIONS: '--max-http-header-size=32768' }, 32768]
 	])('with %s', async (_name, settings, limit) => {
 		const port = await start(settings);
 		expect([await status(port, 4200), await status(port, limit), await status(port, limit + 1)]).toEqual([200, 200, 431]);
 		const upgrade = { target: '/ws', headers: UPGRADE };
 		expect([await status(port, 4200, upgrade), await status(port, limit, upgrade), await status(port, limit + 1, upgrade)]).toEqual([101, 101, 431]);
+	}, 60000);
+
+	it('stops the start for a variable that is no size', async () => {
+		child = spawn(process.execPath, [entry], { env: { ...process.env, HOST: '127.0.0.1', PORT: '0', UWS_HTTP_MAX_HEADERS_SIZE: '16k' }, stdio: ['ignore', 'ignore', 'pipe'] });
+		let output = '';
+		child.stderr.on('data', (chunk) => { output += chunk; });
+		const [code] = await once(child, 'exit');
+		expect(code).not.toBe(0);
+		expect(output).toContain('UWS_HTTP_MAX_HEADERS_SIZE must be a positive whole number of bytes');
 	}, 60000);
 
 	it('of a head that arrives in parts', async () => {

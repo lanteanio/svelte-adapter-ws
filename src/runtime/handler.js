@@ -276,9 +276,17 @@ class DrainResponse extends http.ServerResponse {
 	}
 }
 
+// The variable of uWebSockets.js for the largest request head, which
+// envPrefix does not change. Without it the limit is the one of Node.
+const headSetting = process.env.UWS_HTTP_MAX_HEADERS_SIZE || undefined;
+if (headSetting !== undefined && (!/^[0-9]+$/.test(headSetting) || Number(headSetting) < 1 || Number(headSetting) > 0x7fffffff)) {
+	throw new Error('UWS_HTTP_MAX_HEADERS_SIZE must be a positive whole number of bytes, for example 16384. It limits the request line and headers of a request.');
+}
+const maxHeaderSize = headSetting === undefined ? undefined : Number(headSetting);
+
 export const server = tlsModule
-	? tlsModule.createTlsServer(handleRequest, shouldUpgradeCallback, DrainResponse)
-	: http.createServer({ ServerResponse: DrainResponse, shouldUpgradeCallback, requireHostHeader: false }, handleRequest);
+	? tlsModule.createTlsServer(handleRequest, shouldUpgradeCallback, DrainResponse, maxHeaderSize)
+	: http.createServer({ ServerResponse: DrainResponse, shouldUpgradeCallback, requireHostHeader: false, maxHeaderSize }, handleRequest);
 // The same routing on a node that ignores the option, before 22.21 and 24.9.
 applyShouldUpgradeCallback(server, shouldUpgradeCallback);
 // Node ends a request after five minutes, however steadily its body arrives.

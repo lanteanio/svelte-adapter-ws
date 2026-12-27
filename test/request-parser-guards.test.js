@@ -28,10 +28,10 @@ for (const secure of [false, true]) describe(`oversized request heads over ${sec
 		for (const key of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + key];
 	});
 	it.each([
-		['complete head', [[0, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: ' + 'x'.repeat(4200) + '\r\n\r\n']]],
-		['split head', [[0, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: ' + 'x'.repeat(2100)], [30, 'x'.repeat(2100) + '\r\n\r\n']]],
-		['split request line', [[0, 'GET /' + 'x'.repeat(2100)], [30, 'x'.repeat(2100)]]],
-		['invalid connection metadata', [[0, '\r\n\r\n' + 'x'.repeat(4200)]]]
+		['complete head', [[0, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: ' + 'x'.repeat(16500) + '\r\n\r\n']]],
+		['split head', [[0, 'GET /healthz HTTP/1.1\r\nHost: x\r\nX-Pad: ' + 'x'.repeat(8300)], [30, 'x'.repeat(8300) + '\r\n\r\n']]],
+		['split request line', [[0, 'GET /' + 'x'.repeat(8300)], [30, 'x'.repeat(8300)]]],
+		['invalid connection metadata', [[0, '\r\n\r\n' + 'x'.repeat(16500)]]]
 	])('uses one complete refusal for an oversized %s', async (_name, writes) => {
 		const { raw, closed } = await rawConversation(runtime.port, writes, { secure, wait: 2000 });
 		expect(closed).toBe(true);

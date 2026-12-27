@@ -52,7 +52,7 @@ function readTlsContextOptions(options) {
  * @param {typeof import('node:http').ServerResponse} ServerResponse
  * @returns {import('node:https').Server}
  */
-export function createTlsServer(handleRequest, shouldUpgradeCallback, ServerResponse) {
+export function createTlsServer(handleRequest, shouldUpgradeCallback, ServerResponse, maxHeaderSize) {
 
 	// SNI contexts live in a Map consulted by ONE SNICallback: node's own
 	// addContext appends to a list whose FIRST regex match wins, so a
@@ -70,6 +70,7 @@ export function createTlsServer(handleRequest, shouldUpgradeCallback, ServerResp
 		shouldUpgradeCallback,
 		// The listener refuses a request without a Host itself, in its turn.
 		requireHostHeader: false,
+		maxHeaderSize,
 		SNICallback: (servername, callback) => {
 			const name = servername.toLowerCase();
 			let context = sniContexts.get(name);

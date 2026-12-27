@@ -940,7 +940,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `relay.resync:1` in it to get these [notices](./docs/source-gaps.md#pages-from-before-an-upgrade).
 - A request head may have 16 KB instead of 4 KB, as in Node. A login that splits its
   session over two cookies used to lock the signed-in visitor out with a `431`.
-  [`--max-http-header-size`](./docs/configuration.md#request-head-size) sets another limit.
+  [`--max-http-header-size`](./docs/configuration.md#request-head-size) sets another limit,
+  and so does `UWS_HTTP_MAX_HEADERS_SIZE`, which was ignored.
 - A cookie or header with a character above U+00FF, such as a euro sign, no longer
   makes a page answer 400. The app reads the cookie as the page wrote it.
 - A renewed certificate is served without a restart when its key arrives later in
