@@ -77,6 +77,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the time, as a page does that opens it. A document that takes too long in every order
   is refused with `UPDATE_TOO_COMPLEX`.
   See [documents that take long to build](./docs/plugins.md#documents-that-take-long-to-build).
+- A client can no longer keep another's edits from ever being applied by placing many
+  deletes for clocks that client has not created yet. Those deletes used to pile up without
+  a limit and make the client's own next edit too complex to apply on every sync; at most
+  about a thousand deletes may wait now, as at most 1,024 structs already may. See
+  [out-of-order updates](./docs/plugins.md).
 - One delete that covers a long list no longer stops the CRDT authority. A list built of
   many small pieces was merged piece by piece when it was deleted, which costs the square
   of its length, seconds for a list of a hundred thousand items from a single small

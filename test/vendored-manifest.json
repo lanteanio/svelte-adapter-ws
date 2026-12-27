@@ -381,13 +381,7 @@
 		"file": "src/plugins/smooth/random.js"
 	},
 	{
-		"file": "src/plugins/smooth/server.d.ts",
-		"adaptations": [
-			{
-				"lead": "\t * replay, and authority. Never call `Math.random()` inside `apply`.\n\t * The page knows these numbers before it sends a command, and a changed\n\t * page can pick them. Draw what has value on the server.\n\t */\n\trng: SharedRandom;\n",
-				"ours": "\t * replay, and authority. Never call `Math.random()` inside `apply`.\n\t * The page knows these numbers before it sends a command, and a changed\n\t * page can pick them. Draw what has value on the server: with svelte-realtime\n\t * in `onTick`, `onHit` or a `live()` function.\n\t */\n\trng: SharedRandom;\n"
-			}
-		]
+		"file": "src/plugins/smooth/server.d.ts"
 	},
 	{
 		"file": "src/plugins/smooth/server.js"
@@ -6811,7 +6805,7 @@
 			},
 			{
 				"lead": "import { readFileSync, stat as fsStat, statSync as fsStatSync, watch as fsWatch, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n",
-				"ours": "import fs, { constants, readFileSync, stat as fsStat, statSync as fsStatSync, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n"
+				"ours": "import fs, { readFileSync, stat as fsStat, statSync as fsStatSync, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n"
 			},
 			{
 				"lead": " * (`*.api.example.com`) are kept verbatim - uWS SNI matches them. Pure: PEM text\n * in, a sorted de-duplicated lower-case host list out.\n",
@@ -6888,42 +6882,6 @@
 			{
 				"lead": " * The primary also refreshes its own view of the cert's identity (fingerprint +\n * hosts) for observability; a cert that fails to parse is reported via\n * `onError` and the previous state is kept (workers validate independently and\n * keep serving the previous cert). The per-worker post is best-effort (a worker\n * mid-exit may throw).\n",
 				"ours": " * The primary also refreshes its own view of the cert's identity (fingerprint\n * + hosts + expiry) for observability; a cert that fails to parse is reported\n * via `onError` and the previous state is kept (workers validate independently\n * and keep serving the previous cert). The per-worker post is best-effort (a\n * worker mid-exit may throw).\n"
-			},
-			{
-				"lead": " */\nexport function readCertIdentity(certPath, overrideHosts) {\n\tconst certPem = readFileSync(certPath, 'utf8');\n\tconst cert = new X509Certificate(certPem);\n\tconst hosts = (overrideHosts && overrideHosts.length > 0) ? overrideHosts : parseSniHosts(certPem);\n",
-				"ours": " */\nexport function readCertIdentity(certPath, overrideHosts) {\n\tconst certPem = readRenewedPem(certPath);\n\tconst cert = new X509Certificate(certPem);\n\tconst hosts = (overrideHosts && overrideHosts.length > 0) ? overrideHosts : parseSniHosts(certPem);\n"
-			},
-			{
-				"lead": "\tconst prevHosts = (prev && prev.hosts) || [];\n\tconst prevFingerprint = (prev && prev.fingerprint) || null;\n\tconst certPem = readFileSync(source.certPath, 'utf8');\n\tconst cert = new X509Certificate(certPem);\n\tif (prevFingerprint !== null && cert.fingerprint256 === prevFingerprint) {\n",
-				"ours": "\tconst prevHosts = (prev && prev.hosts) || [];\n\tconst prevFingerprint = (prev && prev.fingerprint) || null;\n\tconst certPem = readRenewedPem(source.certPath);\n\tconst cert = new X509Certificate(certPem);\n\tif (prevFingerprint !== null && cert.fingerprint256 === prevFingerprint) {\n"
-			},
-			{
-				"lead": "\tlet checkTimer = null;\n\tlet generation = 0;\n\n\tfunction cancelTimer() {\n",
-				"ours": "\tlet checkTimer = null;\n\tlet generation = 0;\n\tconst files = [config.certPath, config.keyPath].filter(Boolean);\n\t/** The status of the files when they were read last. The check does not report that change again. @type {string[] | null} */\n\tlet read = null;\n\n\t/** @param {import('node:fs').BigIntStats} stat */\n\tconst statusOf = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join();\n\t/** @param {string[]} left @param {string[] | null} right */\n\tconst differ = (left, right) => right === null || left.some((status, i) => status !== right[i]);\n\n\tfunction noteRead() {\n\t\tif (statFile !== fsStat) return;\n\t\tread = files.map((file) => {\n\t\t\ttry { return statusOf(fsStatSync(file, { bigint: true })); } catch (error) { return String(error.code); }\n\t\t});\n\t}\n\n\tfunction cancelTimer() {\n"
-			},
-			{
-				"lead": "\t\t\tif (timer !== pending || generation !== token) return;\n\t\t\ttimer = null;\n\t\t\tconfig.onChange();\n\t\t}, debounceMs);\n",
-				"ours": "\t\t\tif (timer !== pending || generation !== token) return;\n\t\t\ttimer = null;\n\t\t\tnoteRead();\n\t\t\tconfig.onChange();\n\t\t}, debounceMs);\n"
-			},
-			{
-				"lead": "\t\t/** @type {string[]} */\n\t\tconst current = [];\n\t\tconst files = [config.certPath, config.keyPath].filter(Boolean);\n\t\tlet turns = 0;\n\t\t/** @type {any} */\n",
-				"ours": "\t\t/** @type {string[]} */\n\t\tconst current = [];\n\t\tlet turns = 0;\n\t\t/** @type {any} */\n"
-			},
-			{
-				"lead": "\t\t\tif (at < files.length) {\n\t\t\t\tstatFile(files[at], { bigint: true }, (error, stat) => {\n\t\t\t\t\tcurrent.push(error ? String(error.code) : [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join());\n\t\t\t\t\tif (turnTimer !== null) clearTimer(turnTimer);\n\t\t\t\t\tturns = 0;\n",
-				"ours": "\t\t\tif (at < files.length) {\n\t\t\t\tstatFile(files[at], { bigint: true }, (error, stat) => {\n\t\t\t\t\tcurrent.push(error ? String(error.code) : statusOf(stat));\n\t\t\t\t\tif (turnTimer !== null) clearTimer(turnTimer);\n\t\t\t\t\tturns = 0;\n"
-			},
-			{
-				"lead": "\t\t\tcheckTimer = setTimer(() => checkFiles(token, current), FILE_CHECK_MS);\n\t\t\tcheckTimer?.unref?.();\n\t\t\tif (previous !== null && current.some((status, i) => status !== previous[i])) schedule(token);\n\t\t};\n\t\tnext();\n",
-				"ours": "\t\t\tcheckTimer = setTimer(() => checkFiles(token, current), FILE_CHECK_MS);\n\t\t\tcheckTimer?.unref?.();\n\t\t\tif (previous !== null && differ(current, previous) && differ(current, read)) schedule(token);\n\t\t};\n\t\tnext();\n"
-			},
-			{
-				"lead": "/**\n * Discover the hostnames a certificate serves. Prefers the SAN DNS entries and\n",
-				"ours": "/**\n * The text of a certificate or key that may have been replaced since the start.\n * Opening a named pipe waits for a writer and a device has no end, so both would\n * hold up the server. Asking the opened file leaves no gap for another change.\n * @param {string} path\n * @returns {string}\n */\nexport function readRenewedPem(path) {\n\tconst fd = fsOpenSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));\n\ttry {\n\t\tif (!fsFstatSync(fd).isFile()) throw new Error(`'${path}' is not a regular file`);\n\t\treturn readFileSync(fd, 'utf8');\n\t} finally {\n\t\tfsCloseSync(fd);\n\t}\n}\n\n/**\n * Discover the hostnames a certificate serves. Prefers the SAN DNS entries and\n"
-			},
-			{
-				"lead": "\tconst keyPem = readFileSync(source.keyPath, 'utf8');\n",
-				"ours": "\tconst keyPem = readRenewedPem(source.keyPath);\n"
 			}
 		]
 	},
@@ -7872,14 +7830,6 @@
 			{
 				"lead": "\n\tit('acceptor cluster mode: the broadcast reload swaps the cert on the worker contexts that terminate TLS', async () => {\n\t\t// The primary registers NO server names and never touches its acceptor\n\t\t// app's TLS context - the design rests on the handshakes terminating on\n\t\t// the CHILD worker app contexts. This proves that empirically: if the\n\t\t// acceptor app terminated TLS, the fingerprint below could never flip\n\t\t// (nothing reloads the acceptor context anymore).\n\t\texpect(built, 'fixture build must succeed for this integration test').toBe(true);\n\n\t\tconst liveCrt = join(dir, 'live-acceptor.crt');\n\t\tconst liveKey = join(dir, 'live-acceptor.key');\n\t\tcopyFileSync(certs.A.crt, liveCrt);\n\t\tcopyFileSync(certs.A.key, liveKey);\n\n\t\tconst port = await freePort();\n\t\tlet out = '';\n\t\tconst listening = await new Promise((resolve) => {\n\t\t\tchild = spawn(process.execPath, [builtEntry], {\n\t\t\t\tcwd: fixtureDir,\n\t\t\t\tstdio: ['ignore', 'pipe', 'pipe'],\n\t\t\t\t// SSL_WATCH again unset: the cluster default must be safe too.\n\t\t\t\tenv: childEnv({\n\t\t\t\t\tHOST: '127.0.0.1',\n\t\t\t\t\tPORT: String(port),\n\t\t\t\t\tSSL_CERT: liveCrt,\n\t\t\t\t\tSSL_KEY: liveKey,\n\t\t\t\t\tSSL_RELOAD_DEBOUNCE_MS: '100',\n\t\t\t\t\tCLUSTER_WORKERS: '2',\n\t\t\t\t\tCLUSTER_MODE: 'acceptor'\n\t\t\t\t})\n\t\t\t});\n\t\t\t// 'Acceptor listening' prints when the FIRST worker registers; wait for\n\t\t\t// BOTH workers' registration lines too, so the cert swap below cannot\n\t\t\t// land while worker 2 is still pre-arm - the pass/fail boundary must be\n\t\t\t// the design, not scheduler luck.\n\t\t\tconst ready = (s) => s.includes('Acceptor listening on https://')\n\t\t\t\t&& (s.match(/Worker thread \\d+ registered/g) || []).length >= 2;\n\t\t\tconst scan = (buf) => {\n\t\t\t\tout += buf.toString();\n\t\t\t\tif (ready(out)) resolve(true);\n\t\t\t};\n\t\t\tchild.stdout.on('data', scan);\n\t\t\tchild.stderr.on('data', scan);\n\t\t\tchild.on('exit', () => resolve(ready(out)));\n\t\t\tsetTimeout(() => resolve(ready(out)), 20000);\n\t\t});\n\t\texpect(listening, `cluster never reached listening with both workers registered.\\n--- server output ---\\n${out}`).toBe(true);\n\n\t\t// Boot: SNI-matched requests are served (nothing registered - lazy), and\n\t\t// the boot cert is what the child contexts serve.\n\t\tconst bootSni = await httpsGet(port, '/healthz', true);\n\t\texpect(bootSni.status).toBe(200);\n\t\texpect(await servedFingerprint(port, true)).toBe(certs.A.fingerprint);\n\n\t\t// Renew on disk: the primary's directory watch fires the cluster\n\t\t// broadcast; every worker fingerprint-gates and swaps its own context.\n\t\tcopyFileSync(certs.B.crt, liveCrt);\n\t\tcopyFileSync(certs.B.key, liveKey);\n\t\t// The acceptor distributes connections across both workers and each swaps\n\t\t// independently on the broadcast, so require a RUN of consecutive fresh\n\t\t// handshakes on the renewed cert - every worker swapped, not just the one\n\t\t// a single probe happened to land on.\n\t\tlet consecutive = 0;\n\t\tconst deadline = Date.now() + 20000;\n\t\twhile (consecutive < 6 && Date.now() < deadline) {\n\t\t\tif (await servedFingerprint(port, true).catch(() => null) === certs.B.fingerprint) {\n\t\t\t\tconsecutive++;\n\t\t\t} else {\n\t\t\t\tconsecutive = 0;\n\t\t\t\tawait sleep(200);\n\t\t\t}\n\t\t}\n\t\texpect(consecutive, `renewed cert was never served by every worker.\\n--- server output ---\\n${out}`).toBe(6);\n\n\t\tconst postSwap = await httpsGet(port, '/healthz', true);\n\t\texpect(postSwap.status).toBe(200);\n\t\texpect(await wssUpgrades(port)).toBe(true);\n\t}, 120000);\n",
 				"ours": ""
-			},
-			{
-				"lead": "import { fileURLToPath } from 'node:url';\nimport { createRequire } from 'node:module';\nimport { connect as tlsConnect } from 'node:tls';\nimport { request as httpsRequest } from 'node:https';\n",
-				"ours": "import { fileURLToPath } from 'node:url';\nimport { createRequire } from 'node:module';\nimport { once } from 'node:events';\nimport { connect as tlsConnect } from 'node:tls';\nimport { request as httpsRequest } from 'node:https';\n"
-			},
-			{
-				"lead": "\t}, 120000);\n\n\tit.skipIf(process.platform === 'win32').each([1, 2])('serves a renewal behind links into another directory (%i workers)', async (workers) => {\n\t\tconst root = mkdtempSync(join(dir, 'links-'));\n",
-				"ours": "\t}, 120000);\n\n\t// Opening a pipe waits for a writer, so reading it would stop the whole server.\n\tit.skipIf(process.platform === 'win32').each([\n\t\t['SSL_CERT', 1], ['SSL_KEY', 1], ['SSL_CERT', 2]\n\t])('keeps the old certificate and warns once when %s becomes a named pipe (%i workers)', async (name, workers) => {\n\t\tconst root = mkdtempSync(join(dir, 'pipe-'));\n\t\tconst paths = { SSL_CERT: join(root, 'site.pem'), SSL_KEY: join(root, 'site.key') };\n\t\tconst replace = (setting, file) => {\n\t\t\tcopyFileSync(file, join(root, 'new'));\n\t\t\trenameSync(join(root, 'new'), paths[setting]);\n\t\t};\n\t\treplace('SSL_CERT', certs.A.crt);\n\t\treplace('SSL_KEY', certs.A.key);\n\t\tconst server = await boot(paths, workers);\n\t\tconst refused = () => server.count('event=tls.reload-skipped');\n\n\t\texecFileSync('mkfifo', [join(root, 'pipe')]);\n\t\trenameSync(join(root, 'pipe'), paths[name]);\n\t\t// The key is read only for a certificate that is new.\n\t\tif (name === 'SSL_KEY') replace('SSL_CERT', certs.B.crt);\n\t\tawait expect.poll(refused, { timeout: 20000 }).toBe(workers);\n\t\texpect(server.output()).toContain(`'${paths[name]}' is not a regular file`);\n\t\tawait expectServed(server, certs.A);\n\t\t// Five more checks of the files.\n\t\tawait sleep(1000);\n\t\texpect(refused()).toBe(workers);\n\n\t\treplace('SSL_CERT', certs.B.crt);\n\t\treplace('SSL_KEY', certs.B.key);\n\t\tawait expectServed(server, certs.B);\n\n\t\texecFileSync('mkfifo', [join(root, 'pipe')]);\n\t\tconst before = refused();\n\t\trenameSync(join(root, 'pipe'), paths.SSL_CERT);\n\t\tawait expect.poll(refused, { timeout: 20000 }).toBeGreaterThan(before);\n\t\tconst exited = once(child, 'exit');\n\t\tchild.kill('SIGTERM');\n\t\texpect(await exited).toEqual([0, null]);\n\t}, 60000);\n\n\tit.skipIf(process.platform === 'win32').each([1, 2])('serves a renewal behind links into another directory (%i workers)', async (workers) => {\n\t\tconst root = mkdtempSync(join(dir, 'links-'));\n"
 			}
 		]
 	},
