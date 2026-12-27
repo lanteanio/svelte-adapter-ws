@@ -247,3 +247,24 @@ Whatever starts the server has to do two things for this:
   `SHUTDOWN_TIMEOUT`, by default 0 and 30 seconds. After its own time a supervisor
   kills the server. systemd waits 90 seconds unless told otherwise, `docker stop`
   10 and PM2 1.6. For PM2 add `--kill-timeout 35000`.
+
+`"start": "exec node build"` in `package.json` is no general way out. The server then
+gets the signal, but Ctrl+C in a terminal ends it without the shutdown, and Windows has
+no `exec`.
+
+**PM2.** Do not add `-i`. It starts separate servers on one port, which pass no messages
+to each other without a bus such as Redis, so each page misses the messages of the
+others. Set `CLUSTER_WORKERS` instead, on Linux.
+
+**A hosting platform.** Give it `node build` as its start command, or `web: node build` in
+a `Procfile`.
+
+- Leave `HOST` at its default. The router of the platform comes from outside the
+  container and does not reach a server on `127.0.0.1`.
+- Set `ORIGIN` to the public address and `ADDRESS_HEADER=x-forwarded-for`.
+- Set `TRUSTED_PROXIES` to the addresses of that router, if the platform names them.
+  With `127.0.0.1` every visitor gets the address of the router. Without the setting
+  the server believes the header from everybody, which is safe only if nobody can reach
+  the app past the router.
+- Ask how long the platform waits after the stop signal, and keep `SHUTDOWN_DELAY_MS`
+  plus `SHUTDOWN_TIMEOUT` below it.
