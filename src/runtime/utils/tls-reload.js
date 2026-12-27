@@ -18,10 +18,27 @@
 // seeded harness (check-determinism).
 
 import { X509Certificate, createPrivateKey } from 'node:crypto';
-import fs, { readFileSync, stat as fsStat, statSync as fsStatSync, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';
+import fs, { constants, readFileSync, stat as fsStat, statSync as fsStatSync, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';
 import { basename, dirname, resolve } from 'node:path';
 import { tlsOptions } from './tls-policy.js';
 import { setTimer as seamSetTimer, clearTimer as seamClearTimer } from '../runtime.js';
+
+/**
+ * The text of a certificate or key that may have been replaced since the start.
+ * Opening a named pipe waits for a writer and a device has no end, so both would
+ * hold up the server. Asking the opened file leaves no gap for another change.
+ * @param {string} path
+ * @returns {string}
+ */
+export function readRenewedPem(path) {
+	const fd = fsOpenSync(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+	try {
+		if (!fsFstatSync(fd).isFile()) throw new Error(`'${path}' is not a regular file`);
+		return readFileSync(fd, 'utf8');
+	} finally {
+		fsCloseSync(fd);
+	}
+}
 
 /**
  * Discover the hostnames a certificate serves. Prefers the SAN DNS entries and
@@ -78,7 +95,7 @@ export function parseSniHosts(certPem) {
  * @returns {{ fingerprint: string, hosts: string[], notAfter: number | null, notAfterText: string }}
  */
 export function readCertIdentity(certPath, overrideHosts) {
-	const certPem = readFileSync(certPath, 'utf8');
+	const certPem = readRenewedPem(certPath);
 	const cert = new X509Certificate(certPem);
 	const hosts = (overrideHosts && overrideHosts.length > 0) ? overrideHosts : parseSniHosts(certPem);
 	const notAfter = Date.parse(cert.validTo);
@@ -238,7 +255,7 @@ export function createTlsDegradedLedger({ health, onRecovered, armSentinel, disa
 export function applyServerNames(app, source, prev) {
 	const prevHosts = (prev && prev.hosts) || [];
 	const prevFingerprint = (prev && prev.fingerprint) || null;
-	const certPem = readFileSync(source.certPath, 'utf8');
+	const certPem = readRenewedPem(source.certPath);
 	const cert = new X509Certificate(certPem);
 	if (prevFingerprint !== null && cert.fingerprint256 === prevFingerprint) {
 		// Same cert as last time - nothing to swap, registry untouched.
@@ -246,7 +263,7 @@ export function applyServerNames(app, source, prev) {
 	}
 	// Validate BEFORE mutating. A partial write makes one of these throw, and
 	// the caller keeps the old registration + context (never drops TLS).
-	const keyPem = readFileSync(source.keyPath, 'utf8');
+	const keyPem = readRenewedPem(source.keyPath);
 	const key = createPrivateKey(keyPem);
 	if (!cert.checkPrivateKey(key)) {
 		throw new Error('tls-reload: certificate and private key do not match');
@@ -335,6 +352,21 @@ export function createCertWatcher(config) {
 	let timer = null;
 	let checkTimer = null;
 	let generation = 0;
+	const files = [config.certPath, config.keyPath].filter(Boolean);
+	/** The status of the files when they were read last. The check does not report that change again. @type {string[] | null} */
+	let read = null;
+
+	/** @param {import('node:fs').BigIntStats} stat */
+	const statusOf = (stat) => [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join();
+	/** @param {string[]} left @param {string[] | null} right */
+	const differ = (left, right) => right === null || left.some((status, i) => status !== right[i]);
+
+	function noteRead() {
+		if (statFile !== fsStat) return;
+		read = files.map((file) => {
+			try { return statusOf(fsStatSync(file, { bigint: true })); } catch (error) { return String(error.code); }
+		});
+	}
 
 	function cancelTimer() {
 		const pending = timer;
@@ -351,6 +383,7 @@ export function createCertWatcher(config) {
 		pending.handle = setTimer(() => {
 			if (timer !== pending || generation !== token) return;
 			timer = null;
+			noteRead();
 			config.onChange();
 		}, debounceMs);
 		// An injected timer can fire synchronously and stop or replace its owner.
@@ -367,7 +400,6 @@ export function createCertWatcher(config) {
 		// pool. process.exit() waits for that thread, so end the process then.
 		/** @type {string[]} */
 		const current = [];
-		const files = [config.certPath, config.keyPath].filter(Boolean);
 		let turns = 0;
 		/** @type {any} */
 		let turnTimer = null;
@@ -385,7 +417,7 @@ export function createCertWatcher(config) {
 			const at = current.length;
 			if (at < files.length) {
 				statFile(files[at], { bigint: true }, (error, stat) => {
-					current.push(error ? String(error.code) : [stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs].join());
+					current.push(error ? String(error.code) : statusOf(stat));
 					if (turnTimer !== null) clearTimer(turnTimer);
 					turns = 0;
 					next();
@@ -400,7 +432,7 @@ export function createCertWatcher(config) {
 			if (generation !== token) return;
 			checkTimer = setTimer(() => checkFiles(token, current), FILE_CHECK_MS);
 			checkTimer?.unref?.();
-			if (previous !== null && current.some((status, i) => status !== previous[i])) schedule(token);
+			if (previous !== null && differ(current, previous) && differ(current, read)) schedule(token);
 		};
 		next();
 	}

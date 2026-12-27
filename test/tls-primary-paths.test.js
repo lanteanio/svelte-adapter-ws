@@ -75,10 +75,13 @@ it('the primary reads literal comma-containing certificate paths and watches its
 	const reads = [], watches = [], messages = [];
 	const cert = ${JSON.stringify(files.cert)};
 	const originalRead = fs.readFileSync;
-	fs.readFileSync = function(file, ...args) {
-		if (typeof file === 'string' && file.startsWith(${JSON.stringify(files.certDir)})) reads.push(file);
-		return originalRead.call(this, file, ...args);
-	};
+	for (const name of ['readFileSync', 'openSync']) {
+		const original = fs[name];
+		fs[name] = function(file, ...args) {
+			if (file === cert && args[0] !== 'w') reads.push(file);
+			return original.call(this, file, ...args);
+		};
+	}
 	fs.watch = (dir, options, changed) => {
 		const watcher = new EventEmitter(); watcher.close = () => {};
 		watches.push({ dir, changed }); return watcher;

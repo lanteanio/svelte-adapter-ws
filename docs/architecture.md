@@ -49,7 +49,9 @@ registers a renewed certificate under its SAN DNS names (or the flat
 `SSL_SNI_HOSTS` override) in place, so a certbot
 renewal is served on new SNI-matched handshakes without re-binding the
 listen socket or dropping a live connection. Where a folder cannot be
-watched, a look at the files every minute finds the renewal. A non-SNI / unmatched-SNI
+watched, a look at the files every minute finds the renewal. A file that something other
+than a regular file replaced, such as a named pipe, is left unread: the old certificate
+stays in use and the log says so once. A non-SNI / unmatched-SNI
 client keeps the boot-time certificate until a restart: the default
 context is static. The probe TLS section runs unattended against committed
 fixtures. HTTP serving goes through the public

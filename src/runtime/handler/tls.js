@@ -19,7 +19,7 @@ import {
 	ssl_cert, ssl_key, ssl_cipher_policy, ssl_watch, ssl_reload_debounce_ms, ssl_sni_hosts
 } from './config.js';
 import { setTimer, clearTimer } from '../runtime.js';
-import { applyServerNames, createCertWatcher } from '../utils/tls-reload.js';
+import { applyServerNames, createCertWatcher, readRenewedPem } from '../utils/tls-reload.js';
 import { tlsOptions } from '../utils/tls-policy.js';
 import {
 	markTlsFailed, markTlsSwapped, tlsRecovered, markTlsWatchStopped, markTlsWatching,
@@ -37,10 +37,11 @@ const TLS_WATCH_LOST = 'the certificate directory watch stopped, so a renewal is
  * Read the certificates for Node's HTTPS default and renewed SNI contexts.
  * Leaving ciphers unset preserves Node's defaults in compatibility mode.
  * @param {ReturnType<typeof tlsOptions>} options
+ * @param {(path: string) => string | Buffer} [read] the start also takes a pipe of the shell
  * @returns {import('node:tls').SecureContextOptions}
  */
-function readTlsContextOptions(options) {
-	const context = { secureOptions: constants.SSL_OP_NO_RENEGOTIATION, cert: fs.readFileSync(options.cert_file_name), key: fs.readFileSync(options.key_file_name) };
+function readTlsContextOptions(options, read = (path) => fs.readFileSync(path)) {
+	const context = { secureOptions: constants.SSL_OP_NO_RENEGOTIATION, cert: read(options.cert_file_name), key: read(options.key_file_name) };
 	return options.ssl_ciphers === undefined ? context : { ...context, ciphers: options.ssl_ciphers };
 }
 
@@ -205,7 +206,7 @@ function buildReloader(sniContexts) {
 				addServerName(_host, options) {
 					// Each host of the renewal uses the same certificate bytes.
 					if (context === null) {
-						context = tls.createSecureContext(readTlsContextOptions(options));
+						context = tls.createSecureContext(readTlsContextOptions(options, readRenewedPem));
 					}
 				},
 				removeServerName() {}
