@@ -98,5 +98,74 @@ export function createLoopHold(clock = monotonicNow, immediate = setImmediateTim
 	};
 }
 
-// HTTP has no such guard here. Every connection has a turn again after the 2 MiB, so
-// requests in a row do not keep the loop inside one read.
+// Node reads up to 2 MiB of a connection's requests before the next connection
+// has a turn, and the parser hands them over one after another inside that read.
+// Handling tens of thousands of them keeps the loop for seconds, even though the
+// turn ends afterwards: nobody else is served meanwhile. So a connection that has
+// a turn of the loop to itself with its requests is closed, like the one above.
+
+/** What one HTTP request counts. Everything below is in this unit. */
+export const REQUEST_COST = 32;
+
+/** 32 requests, how many are handled between two looks. */
+const LOOK_COST = 1024;
+
+/**
+ * 64 requests. A connection with fewer in one turn stays, however slow they are:
+ * the few clients that do not wait for each answer send about ten ahead.
+ */
+const HOLD_LOOKS = 2;
+
+/**
+ * How long one connection may have a turn of the loop to itself with its requests.
+ * A visitor who connects waits for two turns, one to be let in and one to be read.
+ */
+export const REQUEST_HOLD_MS = 25;
+
+/**
+ * The HTTP counterpart of createLoopHold, where the parser hands over request
+ * after request of one connection inside a read. Browsers and proxies wait for
+ * each answer, so a connection of theirs has one request in a turn of the loop,
+ * however many visitors it carries; the limits can therefore be much lower than
+ * for WebSockets. The connection is its socket, which stays the same across its
+ * requests, so this keys on the socket as the one above keys on the connection.
+ * An immediate ends a turn; two looks of one socket within a turn mean that
+ * everything handled between them was that socket's own.
+ *
+ * @param {() => number} [clock]
+ * @param {(callback: () => void) => unknown} [immediate]
+ */
+export function createRequestHold(clock = monotonicNow, immediate = setImmediateTimer) {
+	let sum = 0;
+	let looks = 0;
+	/** @type {object | null} */
+	let current = null;
+	/** The last look was a different connection: its run starts at the next look, not here. */
+	let fresh = false;
+	let since = 0;
+	let waiting = false;
+	const turned = () => { waiting = false; };
+
+	const look = (/** @type {object} */ socket) => {
+		sum = 0;
+		if (socket !== current) {
+			current = socket;
+			fresh = true;
+			return false;
+		}
+		if (!fresh && waiting) return ++looks >= HOLD_LOOKS && clock() - since >= REQUEST_HOLD_MS;
+		fresh = false;
+		looks = 0;
+		since = clock();
+		if (!waiting) {
+			waiting = true;
+			immediate(turned);
+		}
+		return false;
+	};
+
+	return (/** @type {object} */ socket, /** @type {number} */ cost) => {
+		sum += cost;
+		return sum >= LOOK_COST && look(socket);
+	};
+}

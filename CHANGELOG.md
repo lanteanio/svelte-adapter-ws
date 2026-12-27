@@ -58,6 +58,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`ADAPTER-ERR-LOOP-HELD`](./docs/errors.md#adapter-err-loop-held). Many connections that
   send like this at once can still hold a worker for seconds, so limit the connections of an
   address too. See [what the guard does](./docs/configuration.md#connections-that-hold-the-event-loop).
+- An HTTP connection that sends requests without waiting for the answers, or a body in
+  thousands of tiny chunks, so that nobody else gets an answer, is closed after 25 ms.
+  Browsers and proxies wait for each answer and never get there. A script or load test
+  with HTTP pipelining can: let it wait for its answers. The log says so with
+  [`ADAPTER-ERR-HTTP-LOOP-HELD`](./docs/errors.md#adapter-err-http-loop-held).
 - `websocket.authPathRequireOrigin: false` lets in clients that send no `Origin`, as
   documented, and no longer pages of any other site. A request to the auth path that names
   an `Origin` has to pass `allowedOrigins`. If a webview or a page on another site uses the

@@ -11,7 +11,7 @@ import { base as basePath, routePatterns } from '../manifest-bridge.js';
 import { emitOperationalEvent, diagnosticError } from '../diagnostic.js';
 import { resolveRequestId } from '../utils/request-id.js';
 import { randomUuid, monotonicNow, microtask, setTimer, clearTimer, setImmediateTimer } from '../runtime.js';
-import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, bodylessLength, statusAllowsBody, assertResponseStatus } from './http-helpers.js';
+import { DRAIN_ALLOWANCE, PayloadTooLargeError, isPayloadTooLargeError, send400, send413, send500, bodylessLength, statusAllowsBody, assertResponseStatus, closeBodyLoopHold } from './http-helpers.js';
 import { canonicalizeAddress } from '../utils/address.js';
 import { untrustedHop } from '../utils/trusted-proxies.js';
 import { origin, address_header, bodyLimitFor, get_origin, isTrustedProxyPeer, trusted_proxies, resolveClientIp } from './config.js';
@@ -356,6 +356,9 @@ export function readBody(req, limit, state, res) {
 	req.on('data', (chunk) => {
 		size += chunk.length;
 		receivedSinceDeadline += chunk.length;
+		// A body that comes in tiny pieces, or whose tail is being thrown away past
+		// its limit, can keep the loop as a flood of requests does.
+		if (closeBodyLoopHold(req.socket, chunk.length, size > limit)) return;
 		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
 			receivedSinceDeadline = 0;
 			if (timer !== null && (deadlineRemainingMs < RECEIVE_DEADLINE_MS || monotonicNow() - timerArmedAt >= 250)) {
@@ -433,6 +436,8 @@ export function discardRefusedBody(req) {
 	};
 	armDeadline();
 	const onData = (chunk) => {
+		// Nobody reads this body, so every piece of it is past what anyone wants.
+		if (closeBodyLoopHold(req.socket, chunk.length, true)) { cleanup(); return; }
 		discarded += chunk.length;
 		receivedSinceDeadline += chunk.length;
 		if (discarded > DRAIN_ALLOWANCE) {

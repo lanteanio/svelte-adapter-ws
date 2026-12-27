@@ -12,7 +12,7 @@
 /* global WS_ENABLED */
 import './_init.js';
 export { trace } from './tracing.js';
-import { applyShouldUpgradeCallback, answerExpectations, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
+import { applyShouldUpgradeCallback, answerExpectations, closeLoopHold, refuseUnparsedForbiddenMethods, resumeAfterDeclinedUpgrade, takesWebSocketRoute } from './handler/http-helpers.js';
 import http from 'node:http';
 import { installHttpReads } from './handler/proxy-protocol.js';
 import { closeIdleConnectionsLate, closeStalledResponses } from './handler/stalled-responses.js';
@@ -233,6 +233,9 @@ const shouldUpgradeCallback = (req) => {
  * @param {import('node:http').ServerResponse} res
  */
 function handleRequest(req, res) {
+	// One connection that pipelines requests without waiting for the answers keeps
+	// the loop from everybody else, even though Node ends the read after 2 MiB.
+	if (closeLoopHold(req.socket)) return;
 	counters.inflightRequests++;
 	dispatchRequest(req, res, counters);
 }
@@ -402,6 +405,8 @@ if (WS_ENABLED) {
 	// WS_HANDLER placeholder resolves in a websocket-enabled build alone.
 	const admin = await import('./handler/admin.js');
 	server.on('upgrade', (req, socket, head) => {
+		// A refused handshake can be followed by the next one in the same read.
+		if (closeLoopHold(socket)) return;
 		void realtime?.handleUpgrade(req, socket, head).catch(() => {
 			try { socket.destroy(); } catch { /* already gone */ }
 		});

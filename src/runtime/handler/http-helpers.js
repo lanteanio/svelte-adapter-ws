@@ -9,8 +9,58 @@ import { webSocketKeyByteLength } from './header-values.js';
 import { clearImmediateTimer, clearTimer, setImmediateTimer, setTimer } from '../runtime.js';
 import { httpReadHeld, releaseHttpReadIfFull, endParserRefusal, httpCallbackCheckpoint } from './read-turn.js';
 import { assert } from '../utils/assertions.js';
-import { diagnosticError } from '../diagnostic.js';
+import { diagnosticError, emitOperationalEvent } from '../diagnostic.js';
+import { ADAPTER_ERROR_IDS } from '../error-registry.js';
+import { createRequestHold, REQUEST_COST, REQUEST_HOLD_MS } from '../utils/loop-hold.js';
 import { framingRefusal } from '../utils/request-headers.js';
+
+// One for the thread, as there is one event loop.
+const requestHold = createRequestHold();
+
+/** Say so in the log and close the connection. Apart from closeLoopHold, which every request goes through. */
+function refuseHttpLoopHold(socket) {
+	emitOperationalEvent({
+		source: 'svelte-adapter-ws',
+		component: 'runtime.http',
+		event: 'http.loop-held',
+		severity: 'warn',
+		dataClass: 'operational',
+		message: 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.',
+		attributes: { errorId: ADAPTER_ERROR_IDS.HTTP_LOOP_HELD, limitMs: REQUEST_HOLD_MS }
+	});
+	socket.destroy();
+	return true;
+}
+
+/**
+ * Count a request, or work of that size, and close its connection when that one
+ * keeps the event loop from everybody else (see createRequestHold). The socket
+ * must still be open.
+ *
+ * @param {import('node:net').Socket} socket
+ * @param {number} [cost]
+ * @returns {boolean} whether the connection is closed
+ */
+export function closeLoopHold(socket, cost = REQUEST_COST) {
+	return requestHold(socket, cost) && refuseHttpLoopHold(socket);
+}
+
+/** A piece of a body from this size on costs less than its bytes take on the wire. */
+const SMALL_CHUNK_BYTES = 1024;
+
+/**
+ * `closeLoopHold` for a piece of a request body. A chunked body can come in
+ * pieces of one byte, each of them a call, and the limits of a body act only once
+ * the loop turns. Larger pieces are not counted, so that no upload is too fast,
+ * except when the body is `past` its limit and nobody wants the rest.
+ *
+ * @param {import('node:net').Socket} socket
+ * @param {number} length
+ * @param {boolean} [past]
+ */
+export function closeBodyLoopHold(socket, length, past = false) {
+	return (past || length < SMALL_CHUNK_BYTES) && closeLoopHold(socket, past ? REQUEST_COST : 1);
+}
 
 // The methods this adapter can deliver to a route. Node's parser only accepts
 // registered methods, so the gate here is about the three the fetch spec
