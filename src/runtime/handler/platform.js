@@ -253,6 +253,9 @@ async function runUserSubscribeGate(facade, topic, lane = 'wire', hooks = readSu
 		hookTopic = prefixResult.topic;
 	}
 	const authorizationOnly = lane === 'observer' ? true : undefined;
+	// `subscribe` waits a turn for the answer of the batch hook. A batch hook that asks about its
+	// own topic needs one too: it would run inside itself until the stack is full.
+	if (hooks.subscribeBatch) await null;
 	const batchDenials = await runSubscribeBatchHook(wsModule, hooks, facade, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);
 	if (batchDenials !== null) return batchDenials[hookTopic] ?? null;
 	return await runSingleHook(wsModule, hooks, facade, hookTopic, topic, authorizationOnly);

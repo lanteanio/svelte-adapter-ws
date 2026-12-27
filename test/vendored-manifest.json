@@ -1509,6 +1509,10 @@
 			{
 				"lead": "\t\t\t\tconsole.log(`[adapter-uws] Client must match: connect({ path: '${wsPath}' })`);\n",
 				"ours": "\t\t\t\tconsole.log(`[adapter-ws] Client must match: connect({ path: '${wsPath}' })`);\n"
+			},
+			{
+				"lead": "\t\tconst batchDenials = await runSubscribeBatchHook(handlers, hooks, wrapped, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);\n",
+				"ours": "\t\t// See runUserSubscribeGate in the runtime: a turn of its own for the batch hook.\n\t\tif (hooks.subscribeBatch) await null;\n\t\tconst batchDenials = await runSubscribeBatchHook(handlers, hooks, wrapped, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);\n"
 			}
 		]
 	},
@@ -6184,6 +6188,9 @@
 		"file": "src/runtime/utils/subscribe-loop-notice.js"
 	},
 	{
+		"file": "test/helpers/subscribe-batch-stack-child.mjs"
+	},
+	{
 		"file": "test/subscribe-hook-loop-real.test.js"
 	},
 	{
@@ -6397,6 +6404,10 @@
 			{
 				"lead": "\t\t\t\twhile (wsConnections.size > 0 && monotonicNow() < kickDeadline) {\n",
 				"ours": "\t\t\t\twhile ((wsConnections.size > 0 || (listenSocket.closingCount?.() ?? 0) > 0) && monotonicNow() < kickDeadline) {\n"
+			},
+			{
+				"lead": "\t\tconst batchDenials = await runSubscribeBatchHook(handler, hooks, ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);\n",
+				"ours": "\t\t// See runUserSubscribeGate in the runtime: a turn of its own for the batch hook.\n\t\tif (hooks.subscribeBatch) await null;\n\t\tconst batchDenials = await runSubscribeBatchHook(handler, hooks, ws, [hookTopic], hookTopic === topic ? undefined : [topic], authorizationOnly);\n"
 			}
 		]
 	},

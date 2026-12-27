@@ -275,7 +275,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts the check in a function of its own and does not await that function is
   not covered. The server
   [names the cause once](./docs/errors.md#adapter-err-subscribe-hook-loop), also
-  for a hook that calls `platform.subscribe`.
+  for a hook that calls `platform.subscribe`. The same holds for a `subscribeBatch`
+  hook, which could end the process.
 - A client can no longer keep a group busy by joining and leaving it in turn. A
   page that subscribes to a group again within 250 ms of its last join gets the
   answer when that time is over. A `subscribe` hook that calls
