@@ -41,6 +41,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [near the limit](./docs/deployment.md#connections-and-file-descriptors).
 - A refused WebSocket upgrade closes its connection. It stayed open and kept its
   descriptor, also past `maxConnections`.
+- A flood of cursor connections can no longer make the server refuse ordinary
+  WebSocket connections. With `protection: 'auto'` and a `cursorLane`, the refusals of
+  the full cursor lane used to raise the protection level. They are still reported as
+  `cursor_lane`.
 - A WebSocket that sends faster than its frames are handled, so that nobody else gets
   an answer, is closed with `4429` once that has lasted 250 ms and more than 8 MiB went
   by. If your app sends imports of that size at once to a slow `message` hook, send them in
@@ -375,7 +379,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A CRDT channel sends edits that are too large for one update together in parts when
   the sync reply names `maxUpdateBytes`. Before, a server refused all of them at once, so
   a user could lose everything typed during an outage. One large paste goes up in parts
-  too, so `maxUpdateBytes` limits a message and no longer an edit. See
+  too, so `maxUpdateBytes` limits a message and no longer an edit. The parts go on when
+  something in the document waits for an edit that got lost. See
   [CRDT documents](./docs/plugins.md#crdt-documents-replicas-sync-persistence).
 - `authority.answerSync(topic, stateVector, connectionAcceptsCrdtV2(ws))` answers a first
   CRDT sync in the Yjs v2 format when that is shorter, for apps with their own transport.
@@ -822,7 +827,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - On Node 26 a stopping server answers a visitor who connected just before. Node 26 also
   closes connections that have not sent their first request yet.
 - `crud()` no longer loses rows when its starting data has an empty slot, `null` or
-  `undefined` in it.
+  `undefined` in it, and an `updated` event without a key leaves such a slot alone.
 - A cursor tracker with `viewport` or `backpressure` that is no longer used leaves nothing
   behind. Without `CLUSTER_WORKERS` each one left a small entry until the process ended.
 - `SIGTERM` and `SIGINT` stop a server while the `init` hook of `hooks.ws` never finishes. It

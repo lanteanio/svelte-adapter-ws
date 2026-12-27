@@ -274,6 +274,8 @@ samples (about ten seconds) with the rolling reject rate below that, whatever
 `platform.pressure` reports, and `elevated` returns to `normal` after ten
 samples without pressure or rejects. What `siege` itself refuses does not count,
 so under a flood that goes on the two levels alternate while the ceilings hold.
+A refused cursor-lane upgrade does not count either: the lane can be full while
+there is room for every other connection.
 `'elevated'` and `'siege'` pin a level for incident response. At `elevated`
 every capacity refusal widens its `Retry-After` jitter; at `siege` new
 upgrades are refused at static-serve cost, `/__admit-check` always answers
