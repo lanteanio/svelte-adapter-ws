@@ -5390,6 +5390,9 @@
 		"file": "test/game-event-name-real.test.js"
 	},
 	{
+		"file": "test/game-frame-size-real.test.js"
+	},
+	{
 		"file": "test/fixture/src/lib/server/game-serialization-check.js"
 	},
 	{

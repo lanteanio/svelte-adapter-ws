@@ -506,6 +506,12 @@ with trailing bytes without replying. A decoded tuple of the wrong length
 gets `game-denied` with reason `INVALID` for a sender with a publish grant
 or `FORBIDDEN` without one. The bundled client ignores malformed deliveries.
 
+A `game:1` frame of 8,192 bytes or more, or one whose shapes repeat more than
+262,144 letters of property names, gets the same answer and is not relayed. The
+JSON form always ended at that size. Split larger data into several frames, or
+send it as a message of your own to the `message` hook and publish it from there
+with `platform.publishGame`, which has no such limit.
+
 ### Check CRDT limits before loading stored documents
 
 `createCrdtAuthority` defaults to 1 MiB per document and the smaller of

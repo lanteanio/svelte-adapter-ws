@@ -25,6 +25,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
   file path is no longer printed when startup refuses it. If this happened to
   you, treat the key in the deploy log as leaked and replace it.
+- **BREAKING** A binary game frame (`game:1`) of 8,192 bytes or more that a client sends is
+  refused with `game-denied` and `INVALID`. The JSON form always ended at that size. Raw
+  bytes in a larger frame could keep the server busy for about 100 ms. Split larger data,
+  or send it to your `message` hook and [publish it from there](./MIGRATION.md#binary-game-messages).
+  What the server publishes has no such limit. A frame whose shapes repeat more than
+  262,144 letters of property names is refused too.
 - **BREAKING** `deliverWebhook` sends nothing when `maxRedirects` or a value of `retry` is
   no usable number, and the error names the option. It used the default instead, so
   `maxRedirects: '0'` followed redirects and `attempts: '1'` sent three requests. Empty
