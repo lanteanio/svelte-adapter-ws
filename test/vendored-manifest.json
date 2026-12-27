@@ -381,7 +381,13 @@
 		"file": "src/plugins/smooth/random.js"
 	},
 	{
-		"file": "src/plugins/smooth/server.d.ts"
+		"file": "src/plugins/smooth/server.d.ts",
+		"adaptations": [
+			{
+				"lead": "\t * replay, and authority. Never call `Math.random()` inside `apply`.\n\t * The page knows these numbers before it sends a command, and a changed\n\t * page can pick them. Draw what has value on the server.\n\t */\n\trng: SharedRandom;\n",
+				"ours": "\t * replay, and authority. Never call `Math.random()` inside `apply`.\n\t * The page knows these numbers before it sends a command, and a changed\n\t * page can pick them. Draw what has value on the server: with svelte-realtime\n\t * in `onTick`, `onHit` or a `live()` function.\n\t */\n\trng: SharedRandom;\n"
+			}
+		]
 	},
 	{
 		"file": "src/plugins/smooth/server.js"
