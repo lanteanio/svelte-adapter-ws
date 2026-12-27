@@ -202,6 +202,17 @@ Only `storage-rejected` allows a local fallback without risking a duplicate.
 Reconcile an indeterminate result using an application identifier.
 See the [migration guide](../MIGRATION.md#check-the-replay-publish-result).
 
+### More topics than `maxTopics`
+
+When one more topic than `maxTopics` gets its first message, the topic that was idle longest is dropped: it loses its messages and keeps its number and epoch. Its next message takes the next number in the same epoch.
+
+- A client that has seen the last message goes on with live messages, also after a reconnect. It does not load again.
+- A client that missed a message gets `truncated`. `read()` answers `complete: false`, and `since()` with an epoch answers `null`.
+- `seq()` and `currentEpoch()` go on answering. Such a read does not bring the topic back, the next message does.
+- A dropped topic without a message for 24 hours is forgotten: it starts again at 1 in a new epoch. The buffer remembers up to 10,000 dropped topics and forgets the ones dropped first.
+
+Dropped topics do not count towards `maxTopics`. Set it above the number of topics in use at the same time, or clients that miss a message load everything again. The buffer warns once per process when as many dropped topics as `maxTopics`, but at least 10 and at most 100, get a message again within an hour ([`replay.dropped-topics-in-use`](errors.md#adapter-err-replay-dropped-topics-in-use)). Finished topics that stay quiet give no warning.
+
 ## Delivery authorization
 
 Install a recipient policy in the WebSocket handler's `init` hook when
