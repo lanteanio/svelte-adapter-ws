@@ -6804,8 +6804,8 @@
 				"ours": "// Pure/injectable by construction: parseSniHosts, readCertIdentity,\n// certExpiryAlert and applyServerNames are pure over their inputs, and\n// createTlsDegradedLedger is pure over the callbacks it is handed, so the\n// clear-what-a-success-can-clear policy is executable without a server, a\n// watcher or a certificate. createCertWatcher takes its\n"
 			},
 			{
-				"lead": "import { readFileSync, stat as fsStat, statSync as fsStatSync, watch as fsWatch, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n",
-				"ours": "import fs, { readFileSync, stat as fsStat, statSync as fsStatSync, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n"
+				"lead": "import { constants, readFileSync, stat as fsStat, statSync as fsStatSync, watch as fsWatch, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n",
+				"ours": "import fs, { constants, readFileSync, stat as fsStat, statSync as fsStatSync, openSync as fsOpenSync, fstatSync as fsFstatSync, closeSync as fsCloseSync, writeSync } from 'node:fs';\n"
 			},
 			{
 				"lead": " * (`*.api.example.com`) are kept verbatim - uWS SNI matches them. Pure: PEM text\n * in, a sorted de-duplicated lower-case host list out.\n",
