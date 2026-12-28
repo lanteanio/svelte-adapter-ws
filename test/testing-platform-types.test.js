@@ -81,6 +81,8 @@ const pluginHooks: WebSocketHandler<{ id: string }> = {
 	subscribe: presence.hooks.subscribe,
 	close: cursors.hooks.close
 };
+// @ts-expect-error The user data has to be named, as uWebSockets.js has it.
+type Bare = WebSocket;
 // @ts-expect-error So it has to be here.
 type PortableBare = PortableWebSocket;
 

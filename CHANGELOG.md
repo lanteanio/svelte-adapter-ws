@@ -514,6 +514,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server type `WebSocket` now requires its user data type argument, as it
+  does on the other adapters. Use `WebSocket<unknown>` in place of a bare
+  `WebSocket`, or supply the type your upgrade hook returns.
 - The server logs once per process that a connection has reached `maxTopicsPerConnection`
   (100) of the presence plugin. It gets the messages of further topics, but nobody sees it
   in their rosters.

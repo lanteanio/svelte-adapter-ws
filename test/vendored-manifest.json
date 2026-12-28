@@ -5176,13 +5176,7 @@
 		"file": "src/vite-dev-host.js"
 	},
 	{
-		"file": "test/testing-platform-types.test.js",
-		"adaptations": [
-			{
-				"lead": "// @ts-expect-error The user data has to be named, as uWebSockets.js has it.\ntype Bare = WebSocket;\n",
-				"ours": ""
-			}
-		]
+		"file": "test/testing-platform-types.test.js"
 	},
 	{
 		"file": "src/platform-contract-validation.js"

@@ -20,7 +20,7 @@ type SocketPayload = string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
  * `maxBackpressure`), and the accessors throw once the socket has closed, so
  * code that reaps dead sockets by catching that throw behaves identically.
  */
-export interface WebSocket<UserData = unknown> {
+export interface WebSocket<UserData> {
 	/** Send one frame. Returns `0` enqueued, `1` sent clean, `2` shed past the ceiling. */
 	send(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
 	/** Drop the connection abruptly, without a close handshake. */
