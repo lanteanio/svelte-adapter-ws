@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The `init` example explains how to use the lifecycle hooks returned by
+  `realtime()` in an app with svelte-realtime.
 - The README and the migration guide install the current release on SvelteKit 2 and 3.
 - The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
   and that the page knows the numbers of `ctx.rng` in advance.

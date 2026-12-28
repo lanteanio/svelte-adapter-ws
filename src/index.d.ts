@@ -2723,6 +2723,9 @@ export interface WebSocketHandler<UserData = unknown> {
 	 * }
 	 * ```
 	 *
+	 * An app with svelte-realtime exports the `init` and `shutdown` that its
+	 * `realtime()` returns, and calls them from its own hook when it needs both.
+	 *
 	 * **`workerData`** is whatever the `websocket.primaryInit` module returned,
 	 * replayed identically to every worker (and every respawn) - the cross-worker
 	 * shared memory (a `SharedArrayBuffer`, rings, a `MessagePort`) seeded once in
