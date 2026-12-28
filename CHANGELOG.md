@@ -1273,8 +1273,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With several workers, `publishBatched` no longer overtakes a `publish`,
   `batch` or `relayCoalesced` made before it. Clients on the other workers kept
   the older value.
-- Events published from a timer or an immediate leave for the other workers at
-  once. On a quiet worker they waited up to a second for the next timer.
+- The relay keeps its `setImmediate` referenced so a quiet worker flushes events
+  published from a timer or an immediate callback. Those events used to wait
+  up to a second for the next timer.
 - A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
   `RangeError`. Its frames reached the client decoder as another version, 128
   as 0. [Pick a free number](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#binary-wire-mode-1) for both sides.
