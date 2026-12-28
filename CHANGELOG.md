@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The [plugin guide](./docs/plugins.md#waiting-for-a-lock) explains lock wait
+  limits and which [webhook settings](./docs/plugins.md#webhook-limits) stop
+  delivery before the first request.
 - The `init` example explains how to use the lifecycle hooks returned by
   `realtime()` in an app with svelte-realtime.
 - The README and the migration guide install the current release on SvelteKit 2 and 3.

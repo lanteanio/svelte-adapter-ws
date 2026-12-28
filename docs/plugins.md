@@ -271,6 +271,18 @@ cursors.publish(platform, "cursors", "moved", { id, x, y }, { seq: false });
 
 Each worker also has a timer of its own.
 
+## Waiting for a lock
+
+Use `locks.withLock(key, work, { maxWaitMs })` to limit how long you wait for
+the lock. Leave `maxWaitMs` out to wait without a time limit. Use a finite
+number from 0 to 2147483647 milliseconds (about 24 days).
+An invalid value, including `Infinity` or a numeric string, rejects the promise
+before `work` runs, even if the lock is free.
+
+If the wait expires, the promise rejects with `code: 'LOCK_TIMEOUT'`. The timer
+does not limit how long `work` can run. If `maxWaitersPerKey` callers (default
+1000) already wait for the key, the next caller gets `LOCK_QUEUE_FULL` instead.
+
 ## Rate limiter bans
 
 `limiter.ban(key, duration?)` leaves the window alone: afterwards a running
@@ -395,13 +407,37 @@ also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
 
 ## Webhook limits
 
-`maxRedirects` takes an integer of 0 or more (default 5). `retry` takes `attempts` (an
-integer of 1 or more, default 3), `initialDelayMs` (100), `maxDelayMs` (5000) and
-`backoffMultiplier` (2), each 0 or more. Text that is a number, such as `'0'` from an
-environment variable, counts as that number. With any other value nothing is sent and
-the outcome is `ok: false` with `attempts: 0` and an error that names the option. Empty
-text and a `retry` that is no object are such values: use `retry: { attempts: 1 }` for a
-single request.
+`timeoutMs` limits one HTTP attempt. `callbackTimeoutMs` limits each call to
+`transform`, `url`, `validateUrl`, `resolve` or `idempotencyKey`. Both default to
+10000 milliseconds and take values from 1 to 2147483647 inclusive. Neither
+accepts `Infinity`.
+
+`maxRedirects` takes an integer of 0 or more (default 5). The `retry` object
+sets the limits for each URL, including each redirect target.
+
+| Option | Accepted values | Default |
+| --- | --- | --- |
+| `retry.attempts` | Integer of 1 or more, including the first attempt | 3 |
+| `retry.initialDelayMs` | 0 or more milliseconds | 100 |
+| `retry.maxDelayMs` | 0 or more milliseconds | 5000 |
+| `retry.backoffMultiplier` | 0 or more | 2 |
+
+Use `retry: { attempts: 1 }` to disable retries and `maxRedirects: 0` to
+disable redirects. The two delays and the multiplier also accept `Infinity`.
+A `maxDelayMs` below 1 sets a ceiling of 1 ms. Even if you set a higher
+ceiling, no retry timer exceeds 2147483647 ms.
+
+For these limits, numeric text such as `'0'` from an environment variable
+counts as a number. A missing value or `null` selects the default. With an
+invalid limit, such as empty text or `retry: false`, `deliverWebhook` sends
+nothing and returns `{ ok: false, attempts: 0, err }`. The error names the option.
+
+By default, `deliverWebhook` generates a stable `idempotency-key` header.
+An `idempotencyKey` callback can return `null` or `undefined` to omit it, or
+a string of at most 256 characters. Only tab, printable ASCII (`U+0020` to
+`U+007E`) and `U+0080` to `U+00FF` in Latin-1 are allowed. Hash or encode
+other text before returning it. An invalid key gives the same zero-attempt
+result without counting as an endpoint failure.
 
 ## Webhook URL checks
 
