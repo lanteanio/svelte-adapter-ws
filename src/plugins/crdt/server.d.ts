@@ -11,9 +11,10 @@ export interface CrdtWireCodec {
 	schemaVersion: number;
 	/**
 	 * Encode a CRDT wire event into a codec payload, or `null` to fall back to
-	 * JSON for this frame.
+	 * JSON for this frame. The platform can pass any value. Only a {@link CrdtWireData}
+	 * with a known operation can be encoded.
 	 */
-	encode: (event: string, data: CrdtWireData) => Uint8Array | null;
+	encode: (event: string, data: unknown) => Uint8Array | null;
 }
 
 /** The known CRDT wire opcodes (the stable public `op` surface). */
@@ -44,6 +45,8 @@ export interface CrdtWireData {
  *
  * @param options - Only `binary` is read.
  */
+export function createCrdtWireCodec(options?: { binary?: true }): CrdtWireCodec;
+export function createCrdtWireCodec(options: { binary: false }): null;
 export function createCrdtWireCodec(options?: { binary?: boolean }): CrdtWireCodec | null;
 
 /**

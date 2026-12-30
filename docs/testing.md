@@ -24,6 +24,11 @@ A closing socket cannot receive a topic ID or start a new encoder. Keep
 values JSON-compatible when a reader, relay or resume buffer may need
 the [JSON form](./plugins.md#binary-delivery-and-egress).
 
+If a cursor test calls `connect()`, close the connection during teardown.
+Unmounting a cursor stops its view, but the shared connection can still
+check for activity and reconnect during the next test. Close it before
+restoring the browser globals or the clock.
+
 Use an integer `port` from 0 to 65535. The default `0` lets the system choose
 a free port. Other numbers are wrapped into that range with a warning. A
 non-empty string or `null` rejects startup, so convert a port read from the

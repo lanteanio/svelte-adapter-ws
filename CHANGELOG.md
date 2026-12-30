@@ -868,6 +868,9 @@ was never on npm by itself. If you come from 0.0.1, start with its
   a peer first named by that reply or placed in another cell before it.
   A newer placement still protects a peer from a stale departure. Other
   updates in the same batch still reach the channel.
+- TypeScript accepts the codec of `createCrdtWireCodec()` in `platform.publishWire` and
+  `platform.sendWire` without a non-null assertion. A call with `binary: false`
+  returns `null`, and a boolean chosen at runtime still requires a check.
 - Firefox recovers from longer outages without repeatedly queuing
   WebSocket handshakes while the server is unreachable. The client
   checks the same origin over HTTP only after a failed handshake, including
@@ -1791,6 +1794,9 @@ was never on npm by itself. If you come from 0.0.1, start with its
   awaits delivery.
 - The [plugin guide](./docs/plugins.md#presence-and-cursor-snapshots) says in
   which request a presence diff goes out when several changes share a timer.
+- The [presence guide](./docs/plugins.md#repeated-joins) and option reference now
+  explain which joins wait or drop when a page requests more than 4,096 rooms
+  at once. The default 100 rooms still fit in one burst.
 - The types and the [development lifecycle](./docs/development-lifecycle.md) say what
   `platform.unsubscribe` does after a socket has closed.
 - The [proxy guide](./docs/proxies.md) has complete configurations for nginx,

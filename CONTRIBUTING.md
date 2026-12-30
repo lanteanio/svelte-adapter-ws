@@ -30,7 +30,9 @@ npm test
 
 The first `npm test` builds about 80 small SvelteKit applications, up to three at
 a time, and prints nothing until they are done. That takes several minutes
-on a fast machine. Later runs reuse every build whose sources are unchanged.
+on a fast machine. When Node reports a memory limit, each GiB allows one build
+at a time, with a minimum of one. Later runs reuse every build whose sources
+are unchanged.
 `npm test -- test/<file>` builds only what that file needs.
 
 On Windows, `npm test` defaults to three test workers. With three available

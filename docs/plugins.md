@@ -95,19 +95,8 @@ the queue is full. Set `snapshotRateLimit: false` to disable both limits or
 `cursor.snapshot()` bypass the limits, so do not answer a client's snapshot
 frame with them.
 
-Every join sends the whole roster to the client and tells every member, so
-`snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`. They
-have a budget of their own with the same settings, and its burst is at least
-`maxTopicsPerConnection` (100), so a page or a reconnect joins all its topics
-at once. A client that leaves a topic and joins it again within 250 ms joins
-when that time is over: its subscription works at once, but the roster arrives
-and other members see it up to 250 ms later. Fields that `presence.update` sets in
-that time appear with the join, as many as one update may hold (`maxFieldsBytes`).
-When it leaves before that, nobody hears of the second join. A direct `presence.join()` is not paced, so a
-`subscribe` hook of your own should call `presence.hooks.subscribe(ws, topic, ctx)`
-instead. Such a hook decides about every topic a client asks for, and returning
-nothing admits. Return `false` or a reason for each topic it does not know before
-you call the presence hook, and return the result of that call.
+`snapshotRateLimit` also paces the joins of `presence.hooks.subscribe`, see
+[repeated joins](#repeated-joins).
 
 A connection that is in `maxTopicsPerConnection` (100) rosters still gets the
 messages of its next topic, but the other members miss it there until it
@@ -141,6 +130,47 @@ code units before the memo looks them up or the matcher scans them.
 A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored
 before they use a token or a queue slot.
+
+### Repeated joins
+
+Each join sends the roster to the client and announces the member to the room.
+`presence.hooks.subscribe` therefore paces joins separately from snapshot requests.
+It uses the same `snapshotRateLimit` settings but raises the join token budget to
+at least `maxTopicsPerConnection` (default 100). A new page or reconnect can
+join all 100 rooms at once with the defaults.
+
+With a nonzero cooldown, each socket can start at most 4,096 distinct joins
+before the first cooldown expires, even with more tokens. The queue holds
+twice the join burst in distinct topics, with a minimum of 512 and a maximum
+of 4,096. When the queue is full, the plugin drops further joins that need
+to wait. The base subscription still works, but the client stays out of
+that roster until a new join succeeds.
+
+For example, suppose a fresh socket requests as many distinct topics as
+`maxTopicsPerConnection` allows at the same instant. With 10,000 topics and
+the default pacing, the queued joins run after 250 ms. The plugin does
+not retry the 1,808 dropped joins.
+
+| Topics requested | `snapshotRateLimit` | Joined at once | Queued | Dropped |
+| ---: | --- | ---: | ---: | ---: |
+| 100 | default | 100 | 0 | 0 |
+| 10,000 | default | 4,096 | 4,096 | 1,808 |
+| 10,000 | `{ cooldownMs: 0 }` | 10,000 | 0 | 0 |
+| 10,000 | `false` | 10,000 | 0 | 0 |
+
+A zero cooldown keeps the token budget. `snapshotRateLimit: false` disables
+pacing for both snapshots and joins. Neither changes the membership limit.
+
+By default, leaving and rejoining a room within 250 ms of the last join makes
+the new join wait at least for the rest of that cooldown. Fields set by
+`presence.update` while it waits appear with the join, up to one update's limit
+(`maxFieldsBytes`). Leaving before then cancels the join.
+
+A direct `presence.join()` bypasses pacing, so a `subscribe` hook of your own
+should call `presence.hooks.subscribe(ws, topic, ctx)` instead. Such a hook
+decides about every topic a client asks for, and returning nothing admits.
+Return `false` or a reason for each topic it does not know before you call the
+presence hook, and return the result of that call.
 
 ## Repeated group joins
 
@@ -709,6 +739,10 @@ optional `canSendBinaryUpdate(byteLength)` can also select that path.
 See section 6.5 of the [wire protocol](../PROTOCOL.md).
 
 ## CRDT documents (replicas, sync, persistence)
+
+You can pass `createCrdtWireCodec()` directly to `platform.publishWire` and `platform.sendWire`. With `{ binary: false }` the factory returns `null`. If you choose the setting at runtime, check the result before passing it on.
+
+An encoder must accept an unknown payload and return `null` for values it cannot encode.
 
 The building blocks for conflict-free shared documents: every participant holds a local replica, concurrent edits merge to the same value everywhere without a transform step, and reconnect/offline recovery is one idempotent state-vector exchange. The high-level surface lives in [svelte-realtime](https://github.com/lanteanio/svelte-realtime)'s `live.doc()` / `live.map()` / `live.array()`; the adapter ships the primitives for apps composing their own wire. Built on [yjs](https://github.com/yjs/yjs) (a regular dependency, loaded only when these subpaths are imported). Only [`applySyncAnswer`](#sync-answers-for-a-document-of-your-own) takes a Yjs document. To everything else on the public surface documents are opaque bytes.
 

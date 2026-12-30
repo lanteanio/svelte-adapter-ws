@@ -6177,6 +6177,10 @@
 			{
 				"lead": "\t\t\tfor (let ref = 1; ref <= 200; ref++) {\n",
 				"ours": "\t\t\t// One read delivers several frames here, so let the first join land.\n\t\t\tclient.send({ type: 'subscribe', topic: 'pace', ref: 0 });\n\t\t\texpect(await client.waitFor((frame) => frame?.type === 'subscribed' && frame.ref === 0, 5000)).not.toBeNull();\n\t\t\tclient.send({ type: 'unsubscribe', topic: 'pace' });\n\t\t\tfor (let ref = 1; ref <= 200; ref++) {\n"
+			},
+			{
+				"lead": "\t\tconst table = guide.split('#### Repeated joins')[1].split('####')[0].split(/\\r?\\n/)\n",
+				"ours": "\t\tconst table = guide.split('### Repeated joins')[1].split('####')[0].split(/\\r?\\n/)\n"
 			}
 		]
 	},
@@ -8238,6 +8242,18 @@
 			{
 				"lead": "\t}, 20000);\n",
 				"ours": "\t\tsocket.destroy();\n\t}, 60000);\n"
+			},
+			{
+				"lead": "import { afterAll, beforeAll, describe, expect, it } from 'vitest';\n",
+				"ours": "import { afterAll, beforeAll, describe, expect, it } from 'vitest';\nimport { once } from 'node:events';\n"
+			},
+			{
+				"lead": "/** Write `count` requests and read nothing. */\nfunction ask(port, target, count) {\n\tconst request = `GET ${target} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n`;\n\tconst socket = net.connect({ port, host: '127.0.0.1' });\n\tsocket.on('error', () => {});\n\tsocket.on('connect', () => {\n\t\tsocket.pause();\n\t\tlet left = count;\n\t\tconst write = () => {\n\t\t\twhile (left > 0 && !socket.destroyed) {\n\t\t\t\tconst n = Math.min(left, 500);\n\t\t\t\tleft -= n;\n\t\t\t\tif (!socket.write(request.repeat(n))) { socket.once('drain', write); return; }\n\t\t\t}\n\t\t};\n\t\twrite();\n\t});\n\treturn socket;\n}\n",
+				"ours": "/** Requests that go out at once. From 64 in one turn on, the server can take the client for a flood. */\nconst AHEAD = 20;\n"
+			},
+			{
+				"lead": "\t\tconst socket = ask(server.port, target, requests);\n\t\tlet before = -1;\n\t\twhile (handled === 0 || handled !== before) { before = handled; await delay(500); }\n",
+				"ours": "\t\tconst socket = net.connect({ port: server.port, host: '127.0.0.1' }).pause();\n\t\tawait once(socket, 'connect');\n\t\tconst request = `GET ${target} HTTP/1.1\\r\\nHost: 127.0.0.1\\r\\n\\r\\n`;\n\t\t// Send more once all of it is handled, until the server has not read for a second.\n\t\tfor (let sent = 0, since = performance.now(); sent < requests && (performance.now() - since < 1000 || !connection.isPaused());) {\n\t\t\tif (handled === sent) {\n\t\t\t\tsocket.write(request.repeat(AHEAD));\n\t\t\t\tsent += AHEAD;\n\t\t\t\tsince = performance.now();\n\t\t\t}\n\t\t\tawait new Promise((resolve) => setImmediate(resolve));\n\t\t}\n\t\tconst before = handled;\n\t\tsocket.write(request.repeat(5000));\n\t\tawait delay(500);\n\t\texpect(connection.destroyed).toBe(false);\n\t\texpect(handled).toBe(before);\n"
 			}
 		]
 	},
