@@ -17,7 +17,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { parseBinaryFrame } from '../src/runtime/wire.js';
 
-// The lead gates this case on a native binding a contributor may not have.
+// svelte-adapter-uws gates this case on a native binding a contributor may not have.
 // Here the transport is `ws`, an ordinary dependency of this package, so the
 // answer is always yes and the case RUNS - the same reasoning
 // helpers/real-runtime.js records for its own always-true `hasUWS`.

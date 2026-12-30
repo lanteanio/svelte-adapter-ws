@@ -214,7 +214,7 @@ describe('single lane: a full socket whose gate was armed mid-hook hears RATE_LI
 	beforeAll(async () => { b = await boot(); }, 60000);
 	afterAll(async () => { await b?.close(); });
 
-	it('answers the cap before the landing gate, as the single lane of the lead does', async () => {
+	it('answers the cap before the landing gate, as the single lane of svelte-adapter-uws does', async () => {
 		const max = b.caps.MAX_SUBSCRIPTIONS_PER_CONNECTION;
 		const gated = 'gate-order-parked';
 		const client = connect(b.rt.port);

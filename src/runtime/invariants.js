@@ -212,7 +212,7 @@ const FNV_OFFSET = 2166136261 >>> 0;
  * about itself - holding a lower maximum than a sibling is only knowable by
  * comparison, which is what the majority vote over this hash is for. A lost
  * INTERIOR frame is the opposite kind of fact: the worker that lost it can tell
- * on its own (see the lead adapter's handler/state.js `recordOriginStream`), so it is reported
+ * on its own (see svelte-adapter-uws's handler/state.js `recordOriginStream`), so it is reported
  * directly rather than voted on, and deliberately does NOT enter this hash.
  *
  * @param {{ topicSeqs?: Record<string, number> }} projection

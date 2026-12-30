@@ -487,7 +487,7 @@ export function boundUnreadBody(req, res) {
 }
 
 /**
- * Build the Web Request for a node exchange the lead's way: the declared
+ * Build the Web Request for a node exchange svelte-adapter-uws's way: the declared
  * content-length is refused up front when it exceeds the limit, and every
  * non-GET/HEAD request carries its body stream whatever headers it sent.
  *

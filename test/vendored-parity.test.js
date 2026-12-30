@@ -1,8 +1,8 @@
 // The vendored-file parity gate: every file this adapter carries verbatim
-// from the lead adapter is held byte-identical MECHANICALLY - content must
-// equal the lead's after the package-name substitution and the explicitly
+// from svelte-adapter-uws is held byte-identical MECHANICALLY - content must
+// equal svelte-adapter-uws's after the package-name substitution and the explicitly
 // recorded adaptations below. Any other divergence fails, so a vendored copy
-// cannot drift silently and an edit that belongs in the lead cannot land
+// cannot drift silently and an edit that belongs in svelte-adapter-uws cannot land
 // only here. Like the platform parity gate, a missing lead checkout FAILS
 // rather than skips: a drift gate without its oracle is not a gate.
 //
@@ -11,7 +11,7 @@
 // is the exact text as it appears AFTER the package-name substitution, and
 // `ours` is what this repo carries instead. Keep adaptations to what MUST
 // differ (a header paragraph whose claim would be untrue here, an import
-// path that has no counterpart); everything else stays verbatim so the lead
+// path that has no counterpart); everything else stays verbatim so svelte-adapter-uws
 // remains the single place the logic evolves.
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -23,7 +23,7 @@ import { hasLeadCheckout, LEAD, missingLeadFile, readLeadAtPin, repoRoot, uwsRoo
 /**
  * @typedef {{ lead: string, ours: string }} Adaptation
  * @typedef {{ file: string, leadFile?: string, adaptations?: Adaptation[] }} VendoredEntry
- *   `file` is repo-relative and doubles as the lead-relative path unless
+ *   `file` is repo-relative and doubles as the path in svelte-adapter-uws unless
  *   `leadFile` overrides it.
  */
 
@@ -59,15 +59,15 @@ function leadSourceOf(leadRelativePath) {
 	return LEAD_SOURCES.get(leadRelativePath.split(path.sep).join('/')) ?? null;
 }
 
-describe('vendored files stay byte-identical to the lead', () => {
-	it('finds the lead checkout its oracle reads from', () => {
+describe('vendored files stay byte-identical to svelte-adapter-uws', () => {
+	it('finds the svelte-adapter-uws checkout its oracle reads from', () => {
 		expect(
 			hasLeadCheckout,
 			`svelte-adapter-uws checkout not found at ${uwsRoot}; set UWS_SRC to its path`
 		).toBe(true);
 	});
 
-	it('can read the lead at the pinned revision', () => {
+	it('can read svelte-adapter-uws at the pinned revision', () => {
 		expect(leadSourceOf('src/safe-url.js'), missingLeadFile('src/safe-url.js')).not.toBe(null);
 	});
 
@@ -77,7 +77,7 @@ describe('vendored files stay byte-identical to the lead', () => {
 
 	// The global symbol registry is shared by every package in the process, so
 	// the package-name substitution must not reach its keys.
-	it('keeps the lead\'s spelling of every Symbol.for key', () => {
+	it('keeps svelte-adapter-uws\'s spelling of every Symbol.for key', () => {
 		const renamed = [];
 		for (const entry of VENDORED) {
 			if (!entry.file.startsWith('src/')) continue;
@@ -92,7 +92,7 @@ describe('vendored files stay byte-identical to the lead', () => {
 	});
 
 	for (const entry of VENDORED) {
-		it(`${entry.file} matches the lead modulo the recorded adaptations`, () => {
+		it(`${entry.file} matches svelte-adapter-uws modulo the recorded adaptations`, () => {
 			const leadRelative = entry.leadFile ?? entry.file;
 			const oursPath = path.join(repoRoot, entry.file);
 			const leadSource = leadSourceOf(leadRelative);
@@ -103,7 +103,7 @@ describe('vendored files stay byte-identical to the lead', () => {
 			for (const adaptation of entry.adaptations ?? []) {
 				expect(
 					expected.includes(adaptation.lead),
-					`recorded adaptation no longer matches the lead in ${entry.file}; ` +
+					`recorded adaptation no longer matches svelte-adapter-uws in ${entry.file}; ` +
 					're-derive it from the current lead source'
 				).toBe(true);
 				// `all` marks a hunk that recurs (a renamed type used many

@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-      # The parity gate reads the lead adapter's source as its oracle and
+      # The parity gate reads svelte-adapter-uws's source as its oracle and
       # FAILS when the checkout is missing, so CI must provide it. UWS_SRC
       # points the gate at this checkout explicitly.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

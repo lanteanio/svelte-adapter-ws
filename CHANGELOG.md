@@ -3809,7 +3809,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   operator diagnostics ride with it, `ADAPTER-ERR-VITE-LOAD` and
   `ADAPTER-ERR-VITE-RELOAD`, for a handler that fails its first load and one
   that fails a hot reload, both documented in the error reference. With it the
-  package declares all 34 of the lead adapter's export subpaths.
+  package declares all 34 of svelte-adapter-uws's export subpaths.
 
 - The [public entry points](./docs/entry-points.md) link the available
   exports to their declarations and shared guides.
@@ -3818,7 +3818,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   the deterministic network/cluster simulator, both running against this
   runtime's own in-memory double, so a suite that imports them needs no
   native package. An export-subpath gate holds the declared surface inside
-  the lead adapter's - a subpath declared only here fails the suite, because
+  svelte-adapter-uws's - a subpath declared only here fails the suite, because
   an app that imports it could not move back - and checks that every declared
   types and default target exists and imports.
 
@@ -3868,15 +3868,15 @@ was never on npm by itself. If you come from 0.0.1, start with its
   half-drained server running. A test pins all of it: emit sites, source
   paths, anchors and the rendered docs.
 
-- The golden gate: an AST platform-surface parity test against the lead
+- The golden gate: an AST platform-surface parity test against svelte-adapter-uws
   adapter (fails on a missing key AND on a missing oracle checkout), the wire
-  revision pinned byte-identical to the lead protocol.schema.json, and a
+  revision pinned byte-identical to the svelte-adapter-uws protocol.schema.json, and a
   deterministic golden trace - the real built runtime platform under a seeded
   seam and virtual clock, every emitted frame pinned byte-for-byte against a
   committed corpus under test/dst-goldens/. A missing corpus fails loud
   (UPDATE_GOLDENS=1 is the only write path), the corpus and conformance
   vectors are pinned against line-ending smudge in .gitattributes, and CI
-  runs the whole suite with the lead checkout provided as the oracle.
+  runs the whole suite with the svelte-adapter-uws checkout provided as the oracle.
 
 - First-class in-process TLS: PEM pairs with comma-separated multi-cert SNI
   (per-name contexts from each cert SAN, wildcard SANs matched one label
@@ -3946,7 +3946,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   CSRF defense and rate limiting; idle connections are reaped by ping/pong
   with `idleTimeout`; app hooks (`init`, `shutdown`, `open`, `message`,
   `close`, `drain`, `upgrade`, `subscribe`, `subscribeBatch`, `unsubscribe`,
-  `resume`, `authenticate`, `attribution`) run with the lead adapter's
+  `resume`, `authenticate`, `attribution`) run with svelte-adapter-uws's
   semantics. `svelte-adapter-ws/upgrade-response` and
   `svelte-adapter-ws/connection` are exported. Family websocket options whose
   lanes have not shipped here refuse the build instead of silently no-op'ing.
@@ -3989,7 +3989,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
 
 - `protocol.schema.json`, vendored byte-identical from svelte-adapter-uws and
   held that way by `.gitattributes`, so the wire this adapter speaks is the wire
-  the lead adapter declares.
+  svelte-adapter-uws declares.
 
 - The determinism ratchet (`npm run check:determinism`): every clock, RNG and
   timer read under `src/` must go through the injectable runtime module, or the
@@ -4064,7 +4064,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   declaration - which degrades a consumer to `any` - fails before the tests do.
   The suite runs it too.
 
-- The export-parity suite compares NAME SETS with the lead in both directions
+- The export-parity suite compares NAME SETS with svelte-adapter-uws in both directions
   for all 34 subpaths, runtime and declaration alike, resolving
   `export * from` chains. A name only this package exposes is as much of a
   break as one it is missing, and neither can pass now.
@@ -4183,7 +4183,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
 - The README states the systemd floor for the notify transport: below systemd
   246 run the unit as `Type=simple` without `WatchdogSec=`.
 
-- Vendored from the lead at 6175223 (was 7c3da35): the cohort announce through
+- Vendored from svelte-adapter-uws at 6175223 (was 7c3da35): the cohort announce through
   the budgeted sender, the process-wide dashboard and warning slots defined
   rather than assigned, the dev plugin's sender threading, the cluster sim's
   shared health sweep and attach fault, the byte and import check scripts, the
@@ -4267,16 +4267,16 @@ was never on npm by itself. If you come from 0.0.1, start with its
 
 - `ADAPTER-ERR-CLUSTER-CONFIG-NODE` and `ADAPTER-ERR-CLUSTER-CONFIG-ACCEPTOR`:
   the family's catalog declares neither, and an operator whose runbook keys on
-  an id only this adapter mints finds nothing on the lead. Both refusals keep
+  an id only this adapter mints finds nothing on svelte-adapter-uws. Both refusals keep
   their prose as plain console lines and still exit 1.
 
-- `runAppShutdownHook` is no longer exported from the built handler. The lead
+- `runAppShutdownHook` is no longer exported from the built handler. svelte-adapter-uws
   adapter declares no such name and runs the app's hook inside `shutdown()`,
   which is now what this adapter does too - so the export named a step that is
   no longer separable, and an app reaching for it could not move back. Call
   `shutdown()`; the hook runs as part of it.
 
-- The `PressureThresholds` type is no longer exported. The lead adapter
+- The `PressureThresholds` type is no longer exported. svelte-adapter-uws
   declares no such name and inlines the same shape on `WebSocketOptions`, so
   exporting it here made an app annotated with it unable to move back. The
   option's shape is unchanged; only the exported name is gone. Replace an
@@ -4331,7 +4331,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   entry, as N `publishWire` calls would be.
 
 - The single subscribe lane consults its post-await gates in the order the
-  lead's single lane uses. The subscription cap answers before the wire
+  svelte-adapter-uws's single lane uses. The subscription cap answers before the wire
   authorization landing, so a connection that is both full and unauthorized
   hears `RATE_LIMITED` there, and the landing runs after the resume await, so
   a gate armed while the subscribe was parked in its hook or its resume
@@ -4484,8 +4484,8 @@ was never on npm by itself. If you come from 0.0.1, start with its
   bound expires is reported as dropped and ends the shutdown as not clean.
 
 - The dropped-requests line names the budget the operator configured, on the
-  signal path as well as the direct one, and reads as the lead spells it. The
-  `sveltekit:shutdown` listener entries in the catalog carry the lead's
+  signal path as well as the direct one, and reads as svelte-adapter-uws spells it. The
+  `sveltekit:shutdown` listener entries in the catalog carry svelte-adapter-uws's
   wording and order.
 
 - A signal taken while the server module is still evaluating leaves the
@@ -4513,7 +4513,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   during boot. It began life reporting a server that was taking traffic while
   the lifecycle said `starting` and `/readyz` correctly refused, so a
   diagnostics surface reading the mirror and a load balancer reading the probe
-  disagreed for the whole of startup - the one window where the socket is
+  disagreed for all of startup - the one window where the socket is
   already bound but the instance must not be routed to.
 
 - `beginDrain()` reports whether it was the call that began the drain. The
@@ -4686,7 +4686,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   contract already means by silence. Single-process deployments are untouched:
   the worker still binds its own socket and its line carries no `workers`
   field. The path travels to the primary with the first report rather than
-  through the environment, so the option stays the one place it is configured.
+  through the environment, so the option stays the only place it is configured.
 
 - A publish can no longer talk its way past the cluster sequence authority by
   claiming to be a relayed frame. `publishWire` has an origin side and a relay
@@ -4707,7 +4707,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   they are ignored: the call becomes an ordinary origin publish. Off-cluster
   that publishes normally with a locally-stamped sequence. In a multi-worker
   runtime it is then the cluster sequence authority that turns it away, because
-  an ordinary publish carrying no `{ seq, relay }` pair is exactly what that
+  an ordinary publish carrying no `{ seq, relay }` pair is what that
   check refuses - so a clustered app that was relying on the old keys sees a
   throw where it previously saw a publish. `svelte-adapter-ws/testing` carries
   its own copy of this lane and decides the same way; the dev plugin has no
@@ -4725,7 +4725,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
 
 - A handshake that never becomes a connection returns its upgrade permit. The
   permit was marked as transferred to the connection around the accept call,
-  which is sound on the lead's transport because its accept either opens or
+  which is sound on svelte-adapter-uws's transport because its accept either opens or
   throws. The `ws` library has a third outcome: for a non-GET, a missing or
   malformed `Sec-WebSocket-Key`, a version other than 8 or 13, a rejected
   `shouldHandle`, an unparseable subprotocol or a bad permessage-deflate offer,
@@ -4805,7 +4805,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
   `subscribe-batch` form refuses the whole frame with a null topic, because
   one ref covers every history request its recover map names.
 
-- Publish `seq` resolution accepts the values the lead adapter accepts and
+- Publish `seq` resolution accepts the values svelte-adapter-uws accepts and
   refuses the ones it refuses. `seq: null` means no seq instead of quietly
   drawing the in-memory counter, so a nullable column that arrives empty no
   longer marks the topic authoritative behind the caller's back. A bigint

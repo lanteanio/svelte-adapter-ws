@@ -59,7 +59,7 @@ export function endBehindCloseFrame(socket) {
 }
 
 /**
- * Match the lead parser's close-hook metadata for peer codes it rejects.
+ * Match the svelte-adapter-uws parser's close-hook metadata for peer codes it rejects.
  * The transport has already handled the wire handshake.
  * @param {number} code
  * @param {Buffer} reason

@@ -67,7 +67,7 @@ function rawRequest(port, target, method = 'GET') {
 			const status = Number(buf.split('\r\n')[0].split(' ')[1] || 0);
 			const head = buf.slice(0, buf.indexOf('\r\n\r\n'));
 			let body = buf.slice(buf.indexOf('\r\n\r\n') + 4);
-			// node:http answers a streamed SSR body chunked, where the lead's
+			// node:http answers a streamed SSR body chunked, where svelte-adapter-uws's
 			// transport writes a length; the chunk framing is stripped so the
 			// assertions read the same bytes on both.
 			if (/transfer-encoding:\s*chunked/i.test(head)) {

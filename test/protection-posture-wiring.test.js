@@ -8,7 +8,7 @@ import { createUpgradeAdmission } from '../src/runtime/utils/upgrade-admission.j
 
 // Publish rate is the cheapest signal to drive from outside: one counter, no
 // connection set to populate. Every other signal is disabled so the sample's
-// reason is exactly what this test put there.
+// reason is what this test put there.
 const THRESHOLDS = normalizePressureThresholds({
 	publishRatePerSec: 1,
 	memoryHeapUsedRatio: false,

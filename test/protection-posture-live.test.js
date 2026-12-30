@@ -107,7 +107,7 @@ describe('the protection posture on the built runtime', () => {
 
 	it('leaves a navigation to the WebSocket path to the application under siege with no ceiling', async () => {
 		// With no ceiling the GET route has no capacity answer to give and
-		// yields before the posture is read, as the lead's route does; the
+		// yields before the posture is read, as svelte-adapter-uws's route does; the
 		// handshake behind it is still refused.
 		const res = await fetch(`${siege.rt.origin}/ws`, { headers: { accept: 'text/html' } });
 		expect(res.status).toBe(200);

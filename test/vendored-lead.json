@@ -1,10 +1,10 @@
 {
 	"repo": "svelte-adapter-uws",
-	"rev": "ba0d220f851a",
-	"exportsRevision": "ba0d220f851a",
+	"rev": "73731aa0b016",
+	"exportsRevision": "73731aa0b016",
 	"exportsFileRevisions": {},
 	"exportsDeclarations": {},
-	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declaration files that were carried from a later commit, exportsDeclarations single declarations of a file.",
+	"why": "The commit of svelte-adapter-uws this repo vendored from. The parity gate reads svelte-adapter-uws at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declaration files that were carried from a later commit, exportsDeclarations single declarations of a file.",
 	"fileRevisions": {},
 	"fileSections": {}
 }

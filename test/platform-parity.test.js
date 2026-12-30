@@ -1,9 +1,9 @@
-// The PLATFORM_KEYS parity site: every key on the lead adapter's production
+// The PLATFORM_KEYS parity site: every key on svelte-adapter-uws's production
 // platform object must exist on this adapter's platform, read mechanically
 // from both sources by AST so a key added to the family surface fails a test
 // here instead of failing an app that swapped adapters.
 //
-// The lead checkout is resolved from UWS_SRC or the sibling directory. Its
+// The svelte-adapter-uws checkout is resolved from UWS_SRC or the sibling directory. Its
 // absence FAILS the suite rather than skipping: a parity gate that silently
 // stands down when its oracle is missing is not a gate. CI provides the
 // sibling checkout the same way the family's own cross-repo checks do.
@@ -16,7 +16,7 @@ import { describe, expect, it } from 'vitest';
 
 import { hasLeadCheckout, missingLeadFile, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
-// The lead is read at the revision this repo vendored from, never from its
+// svelte-adapter-uws is read at the revision this repo vendored from, never from its
 // working tree: that checkout belongs to a live session, and a file saved
 // there mid-edit would move this gate on a change that is not ours and is not
 // even committed. It also makes the verdict reproducible - the same two
@@ -51,16 +51,16 @@ function platformKeys(source) {
 	throw new Error(`no platform object literal found in ${filePath}`);
 }
 
-describe('platform surface parity with the lead adapter', () => {
-	it('finds the lead checkout its oracle reads from', () => {
+describe('platform surface parity with svelte-adapter-uws', () => {
+	it('finds the svelte-adapter-uws checkout its oracle reads from', () => {
 		expect(
 			hasLeadCheckout,
 			`svelte-adapter-uws checkout not found at ${uwsRoot}; set UWS_SRC to its path - ` +
-			'the parity gate needs the lead source as its oracle'
+			'the parity gate needs the svelte-adapter-uws source as its oracle'
 		).toBe(true);
 	});
 
-	it('carries every key of the lead production platform', () => {
+	it('carries every key of svelte-adapter-uws production platform', () => {
 		const leadSource = LEAD_SOURCES.get('src/runtime/handler/platform.js');
 		expect(leadSource, missingLeadFile('src/runtime/handler/platform.js')).not.toBe(null);
 		const lead = platformKeys(/** @type {string} */ (leadSource));
@@ -70,7 +70,7 @@ describe('platform surface parity with the lead adapter', () => {
 		const missing = [...lead].filter((key) => !ours.has(key));
 		expect(
 			missing,
-			'platform keys present on the lead adapter but missing here (a drop-in app would crash reading them): ' +
+			'platform keys present on svelte-adapter-uws but missing here (a drop-in app would crash reading them): ' +
 			missing.join(', ')
 		).toEqual([]);
 	});

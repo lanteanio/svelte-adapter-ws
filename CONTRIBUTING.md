@@ -4,13 +4,13 @@ Use npm 11.8.0 with a current patch of Node 22, 24 or 26. The oldest Node
 version tested in CI is 22.23.4. Some Node 22 builds bundle npm 10; to
 match CI, run `npm install -g npm@11.8.0`.
 
-Clone the `dev` branch of the lead adapter alongside this repository with
+Clone the `dev` branch of svelte-adapter-uws alongside this repository with
 full history. Parity tests read commits named in `test/vendored-lead.json`
-through Git. They do not require a separate install in the lead checkout.
+through Git. They do not require a separate install in the svelte-adapter-uws checkout.
 If you already have it elsewhere, set `UWS_SRC` to its absolute path.
 
 The metrics examples use the Prometheus module from the extensions repository.
-Clone it beside the lead checkout or set `UWS_EXTENSIONS_SRC` to its absolute
+Clone it beside the svelte-adapter-uws checkout or set `UWS_EXTENSIONS_SRC` to its absolute
 path. The tests need only its `package.json` and `src/` directory. No separate
 install is needed for either checkout. To match CI exactly, check out the
 extensions commit listed under `extensions-oracle` in the
@@ -47,9 +47,9 @@ commit the updated lockfile with its manifest. The fixture links the local
 adapter, so refresh its lockfile when the adapter dependencies change.
 
 The `check` script runs the source byte, encoding, diagnostic, reachability
-and declaration checks used in CI. To check the lead checkout first, run
+and declaration checks used in CI. To check the svelte-adapter-uws checkout first, run
 `npm test -- test/platform-parity.test.js test/export-parity.test.js`.
-When a pinned commit is missing from the lead checkout, the failing test
+When a pinned commit is missing from the svelte-adapter-uws checkout, the failing test
 names the file and its commit. Run `git fetch origin dev` in that checkout.
 
 When changing server diagnostics, run

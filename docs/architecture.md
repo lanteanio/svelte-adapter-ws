@@ -177,13 +177,13 @@ opening the socket. Custom middleware that checks this header must accept
 `XMLHttpRequest`. With `allowedOrigins: '*'`, native clients can call
 the endpoint without an `Origin` header. The endpoint rejects requests
 marked `Sec-Fetch-Site: cross-site` under every origin policy.
-App hooks fire through the same lifecycle as the lead adapter (init
+App hooks fire through the same lifecycle as svelte-adapter-uws (init
 before readiness, shutdown inside the drain budget). With svelte-realtime,
 export the `init` and `shutdown` hooks returned by `realtime()` from
 `src/hooks.ws.js`. If your app also needs its own startup or cleanup, call
 and await the matching hook with the same context from your own hook.
 
-Every `websocket.*` option the lead adapter declares is supported here, with the same
+Every `websocket.*` option svelte-adapter-uws declares is supported here, with the same
 per-connection caps: 1,000,000 for the large retained-state maps, 65,536 for
 subscriptions per connection (a landed subscription is a topic-registry
 entry as well as a Set entry, so one connection must not be able to hold
@@ -285,9 +285,9 @@ in `test/export-parity.test.js` against that version before updating the
 pin. The comparison works without installing the native package.
 
 The platform-surface parity site reads both
-adapters' platform object literals by AST and fails when a key the lead
-carries is missing here - and it fails instead of skipping when the lead
-checkout is absent (`UWS_SRC` names the checkout). The wire revision is pinned byte-identical against the lead's
+adapters' platform object literals by AST and fails when a key svelte-adapter-uws
+carries is missing here - and it fails instead of skipping when svelte-adapter-uws
+checkout is absent (`UWS_SRC` names the checkout). The wire revision is pinned byte-identical against svelte-adapter-uws's
 `protocol.schema.json`, and the frame layout against the ecosystem
 conformance vector. The deterministic golden trace runs the built
 runtime platform under a seeded seam and a virtual clock over scripted

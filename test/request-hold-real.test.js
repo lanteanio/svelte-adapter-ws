@@ -169,7 +169,7 @@ describe.runIf(linux).each([['HTTP', false], ['TLS', true]])('a client that send
 	}, 15000);
 });
 
-// The lead asserts its createTestServer closes such a client too. Here that helper
+// svelte-adapter-uws asserts its createTestServer closes such a client too. Here that helper
 // is the shared uWS-based wire harness, not this adapter's node:http path, so the
 // node guard does not apply to it; the built-server floods above cover the real server.
 

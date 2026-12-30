@@ -66,7 +66,7 @@ describe('the built config exposes every knob the boot guard compares', () => {
 			missing,
 			`src/runtime/handler/config.js exports nothing the guard can read for these, so ` +
 			`startRealRuntime refuses every boot with "asked for <default>, module has (unset)": ` +
-			`${missing.join(', ')}. Export the resolved value, spelled as the lead spells it.`
+			`${missing.join(', ')}. Export the resolved value, spelled as svelte-adapter-uws spells it.`
 		).toEqual([]);
 	});
 

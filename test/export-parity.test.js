@@ -1,6 +1,6 @@
-// The export-subpath gate: this adapter is a drop-in replacement for the lead
-// adapter, so every subpath it declares must be one the lead declares too, and
-// must be spelled and shaped the way the lead spells it. A subpath that exists
+// The export-subpath gate: this adapter is a drop-in replacement for svelte-adapter-uws
+// adapter, so every subpath it declares must be one svelte-adapter-uws declares too, and
+// must be spelled and shaped the way svelte-adapter-uws spells it. A subpath that exists
 // only here is the break the family exists to prevent - an app that imports it
 // cannot move back. Like the vendored parity gate, a missing lead checkout
 // FAILS rather than skips: a parity gate without its oracle is not a gate.
@@ -182,8 +182,8 @@ it('matches every public declaration and the relative types it references', asyn
 	}
 });
 
-describe('declared subpaths stay inside the lead surface', () => {
-	it('finds the lead checkout its oracle reads from', () => {
+describe('declared subpaths stay inside svelte-adapter-uws surface', () => {
+	it('finds the svelte-adapter-uws checkout its oracle reads from', () => {
 		expect(
 			hasLeadCheckout,
 			`svelte-adapter-uws checkout not found at ${uwsRoot}; set UWS_SRC to its path`
@@ -191,34 +191,34 @@ describe('declared subpaths stay inside the lead surface', () => {
 		expect(leadPkg, missingLeadFile('package.json', revision)).not.toBe(null);
 	});
 
-	it('declares no subpath the lead does not', () => {
+	it('declares no subpath svelte-adapter-uws does not', () => {
 		const lead = leadExports();
 		const invented = Object.keys(ours).filter((subpath) => !(subpath in lead));
 		expect(
 			invented,
 			'these subpaths exist only here; a consumer that imports them cannot ' +
-			'move back to the lead. Keep the code internal and propose the subpath ' +
-			'on the lead instead'
+			'move back to svelte-adapter-uws. Keep the code internal and propose the subpath ' +
+			'on svelte-adapter-uws instead'
 		).toEqual([]);
 	});
 
 	// The other direction, and the one a drift gate forgets: refusing invented
 	// subpaths says nothing about MISSING ones, so the surface can shrink
 	// silently. Deleting a subpath from the export map used to pass every
-	// assertion in this file, which made "all of the lead's subpaths ship" a
+	// assertion in this file, which made "all of svelte-adapter-uws's subpaths ship" a
 	// hand count wearing a test's clothes.
-	it('declares every shared subpath the lead declares', () => {
+	it('declares every shared subpath svelte-adapter-uws declares', () => {
 		const lead = leadExports();
 		const missing = Object.keys(lead).filter((subpath) => !(subpath in ours));
 		expect(
 			missing,
-			'the lead declares these and this package does not; an app that imports ' +
+			'svelte-adapter-uws declares these and this package does not; an app that imports ' +
 			'one cannot move here, which is the same broken promise in the other ' +
 			'direction'
 		).toEqual([]);
 	});
 
-	it('points every shared subpath at the same relative targets as the lead', () => {
+	it('points every shared subpath at the same relative targets as svelte-adapter-uws', () => {
 		const lead = leadExports();
 		for (const [subpath, condition] of Object.entries(ours)) {
 			expect(condition, `${subpath} target shape`).toEqual(lead[subpath]);
@@ -402,7 +402,7 @@ it('documents processId with the same relay and external bus rules as the runtim
 	expect(comment(local)).toBe(comment(reference).replaceAll('svelte-adapter-uws', 'svelte-adapter-ws'));
 });
 
-describe('runtime names match the lead on every subpath', () => {
+describe('runtime names match svelte-adapter-uws on every subpath', () => {
 	const lead = leadExports();
 	for (const [subpath, condition] of Object.entries(ours)) {
 		if (subpath === './package.json') continue;

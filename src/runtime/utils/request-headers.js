@@ -339,7 +339,7 @@ export function collectRequestHeaders(source, headers) {
 	// connection can no longer be read, and any other repeated single-valued
 	// header would otherwise mask it - two Origin lines in front of two
 	// Content-Length lines would answer `origin`, and the refusal would keep a
-	// connection whose remaining bytes are exactly what the two readings
+	// connection whose remaining bytes are what the two readings
 	// disagree about.
 	//
 	// Both dimensions, because they hide from each other: the VALUE question

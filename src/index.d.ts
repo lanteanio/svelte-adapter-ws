@@ -67,7 +67,7 @@ export interface StaticCacheControlRule {
 	cacheControl: string;
 }
 
-// Not exported: the lead declares no `PressureThresholds` name, it inlines this
+// Not exported: svelte-adapter-uws declares no `PressureThresholds` name, it inlines this
 // shape on `WebSocketOptions.pressure`. A name only this package exposes is one
 // an app cannot carry back, so it stays local and the option keeps its shape.
 interface PressureThresholds {
@@ -2097,7 +2097,7 @@ export interface Platform {
 	 * A plugin that puts connections on a channel of its own passes it as
 	 * `tap`: `__name:` followed by `topic`. Confirmed membership of it then
 	 * counts like that of the topic, before and after the hook. A name of
-	 * another form, or for another topic, is ignored. When the answer rests on
+	 * another form, or for another topic, is ignored. When the answer depends on
 	 * the channel alone, the call sets `tapOnly` on the options object: do not
 	 * keep the connection on the channel longer than whoever put it there.
 	 * Pass a new object with every call.

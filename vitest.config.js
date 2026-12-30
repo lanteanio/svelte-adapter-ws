@@ -9,7 +9,7 @@ import { moduleImports } from './scripts/check-tracked-imports.js';
 // specifically: the fixture is a SvelteKit app with its own sources and build
 // output, and collecting inside it would run third-party suites as part of this
 // repository's run.
-const EXCLUDE = ['source/**', '**/node_modules/**', 'bench/**', 'test/e2e/**', 'test/fixture/**'];
+const EXCLUDE = ['**/node_modules/**', 'bench/**', 'test/e2e/**', 'test/fixture/**'];
 
 // The suites that boot a real Vite dev server in the test process. Vite 8
 // hands its resolve options to rolldown's native binding, which refuses a
@@ -254,8 +254,7 @@ export default defineConfig({
 		// Generated runtime modules are immutable until the fixture removes its
 		// entire directory. Watching those unlinks queues a full invalidation
 		// for every import. The temp graph sweep above already handles disposal.
-		watch: { ignored: ['**/source/**', '**/bench/**', '**/saw-rt-*', '**/saw-rt-*/**'] },
-		fs: { deny: ['source'] }
+		watch: { ignored: ['**/bench/**', '**/saw-rt-*', '**/saw-rt-*/**'] }
 	},
 	test: {
 		// Expose `global.gc` so the real-server leak harness runs instead of

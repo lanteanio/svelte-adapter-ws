@@ -72,7 +72,7 @@ function fallbackProcessMemory() {
 
 /**
  * Read process memory for the 1 Hz pressure tick without letting transient OS
- * failures (notably EMFILE on Linux /proc/self/statm inside libuv's
+ * failures (mainly EMFILE on Linux /proc/self/statm inside libuv's
  * uv_resident_set_memory) crash the worker timer.
  *
  * When process.memoryUsage() throws, process.memoryUsage.rss() is not called

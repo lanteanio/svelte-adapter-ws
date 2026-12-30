@@ -4,7 +4,7 @@
 // nothing is left to hand it back and the ceiling shrinks for the life of the
 // process.
 //
-// The lead cannot reach this. Its accept primitive either opens the connection
+// svelte-adapter-uws cannot reach this. Its accept primitive either opens the connection
 // or throws, so marking the transfer around the call is sound there. The `ws`
 // library has a THIRD outcome: for a non-GET, a rejected shouldHandle, an
 // unparseable subprotocol or a bad permessage-deflate offer, it answers the

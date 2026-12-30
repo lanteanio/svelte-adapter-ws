@@ -3,7 +3,7 @@
 //
 // A child rather than an in-worker import for one reason: that path ends in
 // `process.exit(1)`, which would take the vitest worker with it. The parent
-// reads this process's output and status, which is exactly what an operator
+// reads this process's output and status, which is what an operator
 // sees.
 //
 // The fixture is used instead of a `buildRuntime` payload because the payload is

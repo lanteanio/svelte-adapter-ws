@@ -162,7 +162,7 @@ describe('cluster configuration refusals', () => {
 		const run = spawnPayload({ CLUSTER_WORKERS: '2', CLUSTER_MODE: 'acceptor' });
 		expect(await run.exited).toBe(1);
 		expect(run.err()).toContain('CLUSTER_MODE=acceptor is not available on this runtime');
-		// A plain refusal: the family declares no id for it (the lead's catalog is the one that ships).
+		// A plain refusal: the family declares no id for it (svelte-adapter-uws's catalog is the one that ships).
 		expect(run.err()).not.toContain('ADAPTER-ERR-CLUSTER-CONFIG-ACCEPTOR');
 	});
 

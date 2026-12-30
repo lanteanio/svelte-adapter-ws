@@ -202,7 +202,7 @@ if (is_primary) {
 	// the reason the single-process branch arms ahead of `start()`: until the
 	// first `process.on('SIGTERM')` call Node installs no handler at all, so
 	// everything before it sits on the OS default disposition, where a signal
-	// terminates the process outright. The blast radius is larger here than in
+	// terminates the process outright. The reach is larger here than in
 	// single-process mode, because the workers are THREADS in this process:
 	// the default disposition takes every worker's live connections with it,
 	// and no `await` may ever be added between the spawn loop and the end of
@@ -308,7 +308,7 @@ if (is_primary) {
 
 	if (cluster_mode === 'acceptor') {
 		// A plain line, not a registry id: the family declares no id for a
-		// refusal only this transport can hit, so the lead's catalog stays
+		// refusal only this transport can hit, so svelte-adapter-uws's catalog stays
 		// the one an operator's runbook keys on.
 		console.error('[svelte-adapter-ws] CLUSTER_MODE=acceptor is not available on this runtime: moving an accepted socket between threads needs a native transport. Remove CLUSTER_MODE to use reuseport, the only mode this runtime has.');
 		process.exit(1);
@@ -717,7 +717,7 @@ if (is_primary) {
 			// every spawn and respawn so a compute worker's replacement rejoins
 			// the same shared-memory world.
 			// `ioWorkers` is a correctness input, not diagnostics: worker-local
-			// features that promise one authoritative in-memory home (notably
+			// features that promise one authoritative in-memory home (mainly
 			// the game lane) must reject a topology in which sockets can land
 			// on more than one I/O worker. Passing the resolved count also
 			// handles `auto` without asking a worker to guess from the

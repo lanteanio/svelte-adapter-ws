@@ -1,9 +1,9 @@
-// Reading the lead adapter at the revision this repo vendored from.
+// Reading svelte-adapter-uws at the revision this repo vendored from.
 //
-// Every parity gate reads the lead at THAT commit, not from its working tree:
-// the lead is a live checkout with its own session, and a file saved there
-// mid-edit would turn a gate red for a change that is not ours and is not even
-// committed. Pinning also makes "carried from the lead" reproducible - the same
+// Every parity gate reads svelte-adapter-uws at THAT commit, not from its working tree:
+// that checkout may have edits of its own, and a file saved there half done
+// would turn a gate red for a change that is not ours and is not even
+// committed. Pinning also makes "carried from svelte-adapter-uws" reproducible - the same
 // two checkouts give the same verdict on any machine, today and next month.
 //
 // Moving to a newer lead is deliberate: bump `rev` in test/vendored-lead.json,
@@ -40,8 +40,8 @@ export function missingLeadFile(file, revision) {
 	const section = revision ? undefined : LEAD.fileSections?.[file]?.rev;
 	return `${file} is pinned to ${revision || LEAD.fileRevisions?.[file] || LEAD.rev}` +
 		(section ? ` with line ranges from ${section}` : '') +
-		`, which the lead checkout at ${uwsRoot} does not have; ` +
-		`fetch the lead branch that contains ${section ? 'both commits' : 'the commit'}`;
+		`, which the svelte-adapter-uws checkout at ${uwsRoot} does not have; ` +
+		`fetch the svelte-adapter-uws branch that contains ${section ? 'both commits' : 'the commit'}`;
 }
 
 /**

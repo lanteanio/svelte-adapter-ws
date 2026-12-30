@@ -73,7 +73,7 @@ export const counters = {
 	 * Mirrors the lifecycle state for cheap hot-path reads. The lifecycle
 	 * module is the single writer: it sets this the moment it loads, from its
 	 * own 'starting' state, so the mirror and the readiness probe agree for
-	 * the whole of boot as well as after it.
+	 * all of boot as well as after it.
 	 */
 	draining: false,
 	/** Monotonic ref allocator for platform.request frames. */

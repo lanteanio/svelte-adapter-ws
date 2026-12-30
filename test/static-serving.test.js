@@ -278,7 +278,7 @@ describe('prerendered pages', () => {
 
 	it('serves a static entry under an encoded spelling of its name', async () => {
 		// The raw fast path misses, the decoded second chance hits - the same
-		// decode-before-lookup the lead adapter's static layer performs.
+		// decode-before-lookup svelte-adapter-uws's static layer performs.
 		const res = await get('/logo%2Esvg', { 'accept-encoding': 'identity' });
 		expect(res.status).toBe(200);
 		expect(await res.text()).toBe(IDENTITY);

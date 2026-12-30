@@ -33,7 +33,7 @@ const wsOptions = WS_OPTIONS || {};
 export const ADMIN_AUTH_ACKNOWLEDGED = wsOptions.adminAuthAcknowledged === true;
 
 // The prefix every admin URL starts with, or null when nothing is mounted. The
-// trailing slash is the whole match rule: the lead registers a `<prefix>/*`
+// trailing slash is the whole match rule: svelte-adapter-uws registers a `<prefix>/*`
 // wildcard, which answers `/__realtime/` and `/__realtime/anything` but neither
 // the bare prefix nor `/__realtimezzz`.
 const MOUNT_PREFIX =

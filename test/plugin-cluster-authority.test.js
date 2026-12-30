@@ -4,7 +4,7 @@
 // tripwire for the regression where the guard landed on the primitives while
 // the plugins passed no options - which made cursor, presence, groups and
 // replay throw on every broadcast in a cluster. The real-cluster proof lives
-// in the lead adapter's test/cluster-sequence-policy-real.test.js (group-roundtrip and
+// in svelte-adapter-uws's test/cluster-sequence-policy-real.test.js (group-roundtrip and
 // replay-create probes); this scan is what catches a NEW plugin publish site
 // added without a declaration, before it ever reaches a clustered runtime.
 

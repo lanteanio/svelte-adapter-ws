@@ -65,7 +65,7 @@ try {
 /**
  * Transport present? Suites gate with `hasUWS ? describe : describe.skip`.
  *
- * The name is the lead's and stays: the suites that read it are carried
+ * The name is svelte-adapter-uws's and stays: the suites that read it are carried
  * verbatim from there, and what it means on both sides is "the transport this
  * runtime needs is installed". What differs is the answer. There the transport
  * is an optional NATIVE dependency a contributor may not have, so the gate is a
@@ -103,7 +103,7 @@ export const EVAL_TIME_ENV = [
 	// Read by `src/runtime/index.js`, the server BOOT entry - which this helper
 	// does not import (it imports the built `handler.js`, and nothing in that
 	// graph reads either name). So scrubbing these two is DEFENSIVE, not
-	// load-bearing: it costs nothing and keeps a stray shell value from reaching
+	// needed: it costs nothing and keeps a stray shell value from reaching
 	// a suite that later grows a boot-level import. The earlier note here claimed
 	// they were read at boot by the code under test, which is not true of this
 	// path; `test/real-runtime-env-scrub.test.js` scans the actual import graph.

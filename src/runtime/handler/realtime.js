@@ -1007,7 +1007,7 @@ if (POSTURE_EXPORT !== undefined && POSTURE_EXPORT !== false) {
 		// this worker reports inward on the same two occasions it would have
 		// pushed locally - every transition and every sample. The path travels
 		// with the first report rather than through the environment, so the
-		// option stays the one place it is configured.
+		// option stays the only place it is configured.
 		counters.postureExporter = null;
 		counters.postureExportHook = () => {
 			try {
@@ -2621,7 +2621,7 @@ async function handleSubscribe(rawWs, facade, userData, msg) {
 	// fall-through above can reach this line with the topic already a
 	// membership, and refusing that would answer RATE_LIMITED to a
 	// connection that is not growing at all. The cap is answered before the
-	// landing gate below, as on the lead's single lane, so a socket that is
+	// landing gate below, as on svelte-adapter-uws's single lane, so a socket that is
 	// both full and unauthorized hears RATE_LIMITED here. The batch lane
 	// lands before it caps, on both adapters.
 	if (exceedsSubscriptionCap({ held: subs.has(msg.topic), size: subs.size, max: MAX_SUBSCRIPTIONS_PER_CONNECTION })) {
