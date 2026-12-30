@@ -40,10 +40,10 @@ describe('error catalog', () => {
 		const leadSource = readLeadAtPin(['src/runtime/error-registry.js']).get('src/runtime/error-registry.js');
 		expect(leadSource, missingLeadFile('src/runtime/error-registry.js')).toBeTypeOf('string');
 		const lead = await import('data:text/javascript;base64,' + Buffer.from(leadSource).toString('base64'));
-		// NATIVE_LOAD belongs to the native addon loader, HTTP_LOOP_HELD to its HTTP parser.
-		const { NATIVE_LOAD, HTTP_LOOP_HELD } = lead.ADAPTER_ERROR_IDS;
+		// NATIVE_LOAD belongs to the native addon loader.
+		const { NATIVE_LOAD } = lead.ADAPTER_ERROR_IDS;
 		const sharedOrder = lead.ADAPTER_ERROR_REGISTRY
-			.filter(entry => entry.id !== NATIVE_LOAD && entry.id !== HTTP_LOOP_HELD)
+			.filter(entry => entry.id !== NATIVE_LOAD)
 			.map(entry => entry.id);
 		expect(sharedOrder.length).toBeGreaterThan(0);
 		expect(ADAPTER_ERROR_REGISTRY.map(entry => entry.id)).toEqual(sharedOrder);

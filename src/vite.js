@@ -9,7 +9,7 @@ import { createDeliveryObserver } from './runtime/utils/delivery-observer.js';
 import { commitOf } from './runtime/utils/publish-commit.js';
 import { createPrepareSend, keepText } from './runtime/utils/prepared-send.js';
 import { createDeliveryAuthorization, DEFAULT_DELIVERY_PENDING_BYTES } from './runtime/utils/delivery-authorization.js';
-import { isNativeError, isSet } from 'node:util/types';
+import { isNativeError, isProxy, isSet } from 'node:util/types';
 import { assertPublishTopic, assertSubscriptionTopic, receivesTopic, subscribeRecorded, unsubscribeRecorded } from './runtime/utils/subscription-topics.js';
 import { guardDevSocketReceiver, topicsAfterClose } from './runtime/utils/socket-receiver.js';
 import { createUnaccountedSubscriptionRegistry, confirmServerGrant, recheckWireSubscriptions, addLogicalSubscription, addWireSubscription, removeLogicalSubscription, accountClosedLogicalSubscriptions } from './runtime/utils/ws-symbols.js';
@@ -173,6 +173,63 @@ function registrySize(value) {
 	return null;
 }
 
+// Vite's watcher retains the original graph even if a plugin replaces
+// server.moduleGraph. When a plugin prevents extensions, the graph cannot
+// shadow its class methods. Select the hook by receiver instead. Keep
+// the shared accessor independent of any one server's lifetime.
+const graphHooks = new WeakMap();
+function inheritedGraphHooks(owner, name, descriptor) {
+	const methods = new WeakMap();
+	function get() {
+		return methods.get(this) ?? (descriptor.get ? descriptor.get.call(this) : descriptor.value);
+	}
+	// Preserve ordinary assignment on the class and on extensible instances.
+	function set(value) {
+		if (this === owner) descriptor.value = value;
+		else Object.defineProperty(this, name, { value, writable: true, enumerable: true, configurable: true });
+	}
+	Object.defineProperty(owner, name, {
+		configurable: true, enumerable: descriptor.enumerable, get,
+		set: descriptor.writable ? set : descriptor.set
+	});
+	const hooks = { methods, count: 0, restore() {
+		if (Object.getOwnPropertyDescriptor(owner, name)?.get === get) Object.defineProperty(owner, name, descriptor);
+	} };
+	graphHooks.set(get, hooks);
+	return hooks;
+}
+
+function watchGraphMethod(server, graph, name, original, replacement) {
+	const own = Object.getOwnPropertyDescriptor(graph, name);
+	if (own?.configurable && !Object.isExtensible(graph)) {
+		// A plugin may expose a bound method as read-only, or copy a getter.
+		// Put its exact descriptor back unless the plugin changed it again.
+		Object.defineProperty(graph, name, { value: replacement, writable: own.writable ?? !!own.set });
+		return () => {
+			if (Object.getOwnPropertyDescriptor(graph, name)?.value === replacement) Object.defineProperty(graph, name, own);
+		};
+	}
+	if (own || Object.isExtensible(graph)) {
+		graph[name] = replacement;
+		return () => { if (graph[name] === replacement) graph[name] = original; };
+	}
+	let owner = Object.getPrototypeOf(graph);
+	while (!Object.hasOwn(owner, name)) owner = Object.getPrototypeOf(owner);
+	const descriptor = Object.getOwnPropertyDescriptor(owner, name);
+	// Vite 5 keeps the original receiver in its plugin container and file
+	// watcher even when a plugin wraps the same graph in a transparent proxy.
+	const native = !server.environments && isProxy(graph) && server.pluginContainer?.moduleGraph;
+	const alias = native && native !== graph && native.urlToModuleMap === graph.urlToModuleMap;
+	const hooks = graphHooks.get(descriptor.get) ?? inheritedGraphHooks(owner, name, descriptor);
+	hooks.methods.set(graph, replacement);
+	if (alias) hooks.methods.set(native, replacement);
+	hooks.count++;
+	return () => {
+		if (alias && hooks.methods.get(native) === replacement) hooks.methods.delete(native);
+		if (hooks.methods.delete(graph) && --hooks.count === 0) hooks.restore();
+	};
+}
+
 // When a Vite 5 node was invalidated while its evaluation was still running.
 // Invalidation clears the namespace and error either way; only this tells a
 // module Vite still holds pending from one that had finished.
@@ -182,14 +239,16 @@ const watchedLegacyGraphs = new WeakSet();
 // Records the invalidations above for one Vite 5 module graph. Every path
 // Vite invalidates through, a file change, invalidateAll and the API, calls
 // this method of the graph.
-function watchLegacyInvalidation(graph) {
+function watchLegacyInvalidation(server) {
+	const graph = server.moduleGraph;
 	if (!graph || typeof graph.invalidateModule !== 'function' || watchedLegacyGraphs.has(graph)) return;
 	watchedLegacyGraphs.add(graph);
 	const invalidateModule = graph.invalidateModule;
-	graph.invalidateModule = function (node, ...rest) {
+	const release = watchGraphMethod(server, graph, 'invalidateModule', invalidateModule, function (node, ...rest) {
 		if (node?.ssrModule && !Object.isFrozen(node.ssrModule) && !node.ssrError) invalidatedMidEvaluation.set(node, Date.now());
 		return invalidateModule.call(this, node, ...rest);
-	};
+	});
+	if (!Object.isExtensible(graph)) return () => { release(); watchedLegacyGraphs.delete(graph); };
 }
 
 // Vite 5 keys pending evaluations by their request URL but caches their
@@ -207,17 +266,22 @@ function watchLegacySsrUrls(server, state) {
 	// evaluating. One that it imports and that imports it back then fails, and
 	// Vite 5 keeps that error on every module above until the next invalidation,
 	// so a route would answer 500 for good.
-	async function ssrLoadModule(url, ...args) {
-		for (let attempt = 1; ; attempt++) {
-			try { return await loadCurrent.call(this, url, ...args); }
-			catch (error) {
+	function ssrLoadModule(url, ...args) {
+		// Only a rejected request needs another evaluation. Attach the
+		// recovery to Vite's promise without awaiting each cache hit.
+		const recover = async (error) => {
+			for (let attempt = 1; ; attempt++) {
 				if (!/not yet fully initialized due to circular dependency/.test(error?.message)) throw error;
 				for (const node of graph.idToModuleMap.values()) {
 					if (node.ssrError === error) node.ssrModule = node.ssrError = null;
 				}
 				if (state.closed || attempt === 3) throw error;
+				try { return await loadCurrent.call(this, url, ...args); }
+				catch (next) { error = next; }
 			}
-		}
+		};
+		try { return Promise.resolve(loadCurrent.call(this, url, ...args)).catch(recover); }
+		catch (error) { return recover(error); }
 	}
 	function loadCurrent(url, ...args) {
 		if (state.closed || typeof url !== 'string' || !(state.currentLoad || state.legacyDirty || state.activeLoad)) {
@@ -259,9 +323,69 @@ function watchLegacySsrUrls(server, state) {
 			return ssrLoadModule.call(this, url, ...args);
 		});
 	}
+	// Vite 5 normally forwards each lookup through two async methods, even
+	// when the SSR graph already holds the exact URL. Return the graph node,
+	// never its namespace: Vite still checks for invalidation after its await.
+	// A plugin can replace a method on Vite's existing prototype before
+	// setup. Check once that the class itself still declares all three
+	// methods. If their source is unavailable, leave resolution to Vite.
+	const prototype = isProxy(graph) ? null : Object.getPrototypeOf(graph);
+	const ctor = prototype && Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+	const source = typeof ctor === 'function' && Function.prototype.toString.call(ctor);
+	function method(name) {
+		const fn = source && Object.getOwnPropertyDescriptor(prototype, name)?.value;
+		if (typeof fn === 'function' && fn.name === name && source.includes(Function.prototype.toString.call(fn))) return fn;
+	}
+	const ensure = method('ensureEntryFromUrl');
+	const resolveEntry = method('_ensureEntryFromUrl');
+	const lookup = method('_getUnresolvedUrlToModule');
+	let ensureEntryFromUrl = function (url, ssr, ...args) {
+		if (ssr && typeof url === 'string' && !/[?&=]/.test(url) &&
+			this._ensureEntryFromUrl === resolveEntry && this._getUnresolvedUrlToModule === lookup) {
+			const entry = this._ssrUnresolvedUrlToModuleMap?.get(url);
+			if (entry) return Promise.resolve(entry);
+		}
+		return ensure.call(this, url, ssr, ...args);
+	};
+	// Choose the resolver when it is read. A plugin that saves the previous
+	// callable and delegates to it later must not call itself recursively.
+	let layer, getEnsure;
+	// Vite 5's ModuleGraph is a base class. A plugin subclass can redirect
+	// even a warm URL through an inherited method at any of the three steps.
+	if (ensure && resolveEntry && lookup && ctor.name === 'ModuleGraph' && Object.getPrototypeOf(prototype) === Object.prototype &&
+		Object.isExtensible(graph) && !Object.hasOwn(graph, 'ensureEntryFromUrl') &&
+		!Object.hasOwn(graph, '_ensureEntryFromUrl') && !Object.hasOwn(graph, '_getUnresolvedUrlToModule') &&
+		typeof graph._ssrUnresolvedUrlToModuleMap?.get === 'function') {
+		// Keep the shortcut off the graph's own descriptors. A plugin
+		// can copy them to a subclass with a different resolver.
+		layer = {
+			__proto__: prototype,
+			get ensureEntryFromUrl() {
+				const current = super.ensureEntryFromUrl;
+				return this === graph && current === ensure ? ensureEntryFromUrl : current;
+			},
+			set ensureEntryFromUrl(value) {
+				Object.defineProperty(this, 'ensureEntryFromUrl', { value, writable: true, configurable: true, enumerable: true });
+			}
+		};
+		Object.defineProperty(layer, 'ensureEntryFromUrl', { enumerable: false });
+		getEnsure = Object.getOwnPropertyDescriptor(layer, 'ensureEntryFromUrl').get;
+		Object.setPrototypeOf(graph, layer);
+	}
 	server.ssrLoadModule = ssrLoadModule;
 	state.closeLegacyUrlWatch = () => {
 		if (server.ssrLoadModule === ssrLoadModule) server.ssrLoadModule = load;
+		if (!layer) return;
+		// Restore the original chain if possible. Even if a plugin sealed
+		// the graph or added its own methods, stop using the shortcut.
+		const descriptor = Object.getOwnPropertyDescriptor(layer, 'ensureEntryFromUrl');
+		if (descriptor?.get === getEnsure) {
+			if (descriptor.configurable) delete layer.ensureEntryFromUrl;
+			else ensureEntryFromUrl = ensure;
+		}
+		if (Object.getPrototypeOf(graph) === layer && Object.isExtensible(graph) && !Reflect.ownKeys(layer).length) {
+			Object.setPrototypeOf(graph, Object.getPrototypeOf(layer));
+		}
 	};
 }
 
@@ -422,12 +546,13 @@ function watcherFile(server, file) {
 // Chokidar keeps watcher events relative to watch.cwd. Vite indexes physical
 // files by absolute path in each graph, including every query variant of a
 // file. Translate only the lookup so all watcher listeners keep their paths.
-function connectWatcherGraphs(server) {
+function connectWatcherGraphs(server, state) {
 	if (!server.watcher?.options?.cwd) return;
 	const graphs = server.environments
 		? Object.values(server.environments).map(environment => environment.moduleGraph)
 		: [server.moduleGraph];
 	const restore = [];
+	state.closeWatcherGraphs = () => { for (const disconnect of restore) disconnect(); };
 	const root = server.config.root;
 	const diskRoot = process.platform === 'win32' ? diskSpelling(root) : null;
 	for (const graph of new Set(graphs)) {
@@ -447,10 +572,8 @@ function connectWatcherGraphs(server) {
 			const diskNodes = lookup.call(this, viteFile(diskSpelling(absolute)));
 			return diskNodes?.size ? diskNodes : (diskNodes ?? rootedNodes ?? nodes ?? direct);
 		}
-		graph.getModulesByFile = getModulesByFile;
-		restore.push(() => { if (graph.getModulesByFile === getModulesByFile) graph.getModulesByFile = lookup; });
+		restore.push(watchGraphMethod(server, graph, 'getModulesByFile', lookup, getModulesByFile));
 	}
-	return () => { for (const disconnect of restore) disconnect(); };
 }
 
 // A test for paths naming `file`. The disk spellings are read only when the
@@ -3300,7 +3423,7 @@ export default function uws(options = {}) {
 		advanceGeneration(state);
 		// A Vite hook that fails to come off must not keep the handler from
 		// retiring, nor escape the server's close listener.
-		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeTransformWatch, state.closeLegacyUrlWatch, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
+		for (const release of [state.disconnect, state.closeFetchWatch, state.closeEvaluatedWatch, state.closeTransformWatch, state.closeLegacyUrlWatch, state.closeLegacyInvalidation, state.closeWatcherGraphs, state.closeHandlerWatch, state.cancelListening]) {
 			try { release?.(); }
 			catch (error) { console.error('[adapter-ws] Detaching the development reload hooks failed:', error); }
 		}
@@ -3310,6 +3433,19 @@ export default function uws(options = {}) {
 		}
 		state.stopping = enqueueLifecycle(state, () => retireHandlers(state));
 		return state.stopping;
+	}
+
+	// A rejected configureServer can leave the caller without a server to
+	// close. Keep the setup's own state even if a replacement starts first.
+	function withStartupCleanup(configure) {
+		return async function configureServer(server) {
+			const startup = {};
+			try { return await configure.call(this, server, startup); }
+			catch (error) {
+				await stopLifecycle(startup.state);
+				throw error;
+			}
+		};
 	}
 
 	// Send our own graph-repair full-reload without re-marking unrelated
@@ -4135,6 +4271,12 @@ export default function uws(options = {}) {
 		if (state.noHmrConnected) return;
 		state.noHmrConnected = true;
 		const restore = [];
+		const previousDisconnect = state.disconnect;
+		state.disconnect = () => {
+			state.noHmrConnected = false;
+			for (const release of restore) release();
+			previousDisconnect?.();
+		};
 		const graph = server.environments?.ssr?.moduleGraph ?? server.moduleGraph;
 		const runnerFor = () => useEnvironmentRunner ? server.environments?.ssr?.runner : server._ssrCompatModuleRunner;
 
@@ -4154,8 +4296,7 @@ export default function uws(options = {}) {
 				}
 				return result;
 			}
-			graph.onFileChange = changed;
-			restore.push(() => { if (graph.onFileChange === changed) graph.onFileChange = onFileChange; });
+			restore.push(watchGraphMethod(server, graph, 'onFileChange', onFileChange, changed));
 		}
 
 		if (typeof graph?.onFileDelete === 'function') {
@@ -4170,11 +4311,8 @@ export default function uws(options = {}) {
 				}
 				return result;
 			}
-			graph.onFileDelete = deleted;
-			restore.push(() => {
-				if (graph.onFileDelete === deleted) graph.onFileDelete = onFileDelete;
-				state.noHmrDeleteConnected = false;
-			});
+			restore.push(watchGraphMethod(server, graph, 'onFileDelete', onFileDelete, deleted));
+			restore.push(() => { state.noHmrDeleteConnected = false; });
 		}
 
 		const containers = server.environments
@@ -4212,13 +4350,6 @@ export default function uws(options = {}) {
 			}
 			restore.push(() => { state.noHmrCreateConnected = false; });
 		}
-
-		const previousDisconnect = state.disconnect;
-		state.disconnect = () => {
-			state.noHmrConnected = false;
-			for (const release of restore) release();
-			previousDisconnect?.();
-		};
 	}
 
 	// Vite exposes a transform failure's id directly. A computed import can
@@ -4442,8 +4573,8 @@ export default function uws(options = {}) {
 	}
 
 	function connectLegacyReload(server, state) {
+		if (!server.environments) state.closeLegacyInvalidation = watchLegacyInvalidation(server);
 		if (server.config.server.hmr === false) {
-			if (!server.environments) watchLegacyInvalidation(server.moduleGraph);
 			connectNoHmrWatch(server, state);
 			return;
 		}
@@ -4524,7 +4655,6 @@ export default function uws(options = {}) {
 
 		// Vite 5 broadcasts from its aggregate hot channel after invalidating
 		// the legacy graph. Individual plugin WebSocket messages are separate.
-		watchLegacyInvalidation(server.moduleGraph);
 		const hot = server.hot ?? server.ws;
 		if (!hot) return;
 		const hotSend = hot.send;
@@ -4921,7 +5051,7 @@ export default function uws(options = {}) {
 				}) + '\n'
 			});
 		},
-		async configureServer(server) {
+		configureServer: withStartupCleanup(async function (server, startup) {
 			printThrownErrors();
 			const pendingSnapshot = devSnapshots.get(server.config);
 			function releaseSnapshot() {
@@ -5012,12 +5142,13 @@ export default function uws(options = {}) {
 			await stopLifecycle(lifecycleState);
 			const state = {
 				generation: 0, active: null, queue: Promise.resolve(), closed: false,
-				closeWatcherGraphs: connectWatcherGraphs(server),
 				legacyUpdates: 0, legacyDirty: false, vite5: !server.environments,
 				importPending: false, fileEvents: new Set(), id: ++nextLegacyState,
 				server, root: path.resolve(server.config.root)
 			};
+			startup.state = state;
 			lifecycleState = state;
+			connectWatcherGraphs(server, state);
 			const initialFiles = pendingSnapshot?.snapshots ?? snapshotHandlerFiles(HANDLER_CANDIDATES.map(candidate => path.resolve(state.root, candidate)));
 			const waiting = new Set();
 			const handlerWatch = server.config.server?.watch === null ? null : watchHandlerFiles(server.watcher, initialFiles,
@@ -5048,6 +5179,9 @@ export default function uws(options = {}) {
 			});
 			const root = state.discoveryRoot = discoveryRootFor(server.config.root);
 			const adapterOption = await adapterHandlerOption(root, server.config);
+			// A replacement server may have retired this setup during config
+			// import or handler discovery. Never reinstall its released hooks.
+			if (state.closed) return;
 			useAdapterPaths(adapterOption);
 			const ownPolicy = options.authorizeWireSubscribe;
 			const builtPolicy = adapterOption.authorizeWireSubscribe;
@@ -5193,6 +5327,7 @@ export default function uws(options = {}) {
 			}
 			DEV_AUTH_BODY_LIMIT = requestBodyLimit(adapterOption.bodyLimits, 'POST', wsAuthPath, Math.min(bodySizeLimit, 64 * 1024));
 			const resolvedHandler = await discoverHandler(root, server.config, adapterOption, true);
+			if (state.closed) return;
 
 			// Kit 3 serves routes through the runnable SSR environment. Its legacy
 			// ssrLoadModule graph is separate, so using it would duplicate shared state.
@@ -5237,6 +5372,7 @@ export default function uws(options = {}) {
 			if (!useEnvironmentRunner) connectLegacyReload(server, state);
 			else if (server.config.server.hmr === false) connectNoHmrWatch(server, state);
 			const handlerEntry = await resolveModuleFile(server, resolvedHandler?.path ?? null);
+			if (state.closed) return;
 			state.path = resolvedHandlerPath = handlerEntry.file;
 			state.handlerQuery = handlerEntry.query;
 			state.handlerRequest = handlerEntry.query ? resolvedHandler.path : null;
@@ -5253,6 +5389,7 @@ export default function uws(options = {}) {
 			if (adapterOption.metrics) {
 				const metricsPath = moduleOptionPath(adapterOption.metrics, adapterOption.kit);
 				const metricsEntry = await resolveModuleFile(server, metricsPath);
+				if (state.closed) return;
 				state.metrics = metricsEntry.file;
 				state.metricsId = metricsEntry.file + metricsEntry.query;
 				state.metricsName = adapterOption.metrics;
@@ -7061,7 +7198,7 @@ export default function uws(options = {}) {
 				try { handlerWatch.activate(); }
 				finally { state.reconcilingStartup = false; }
 			});
-		},
+		}),
 		async watchChange(id, change) {
 			// On Vite 6+, watchChange runs on the client environment by default
 			// (and on every environment when perEnvironmentWatchChangeDuringDev

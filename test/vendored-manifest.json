@@ -6417,14 +6417,6 @@
 		"file": "src/runtime/error-registry.js",
 		"adaptations": [
 			{
-				"lead": "\tHTTP_LOOP_HELD: 'ADAPTER-ERR-HTTP-LOOP-HELD',\n",
-				"ours": ""
-			},
-			{
-				"lead": "\tObject.freeze({\n\t\tid: ADAPTER_ERROR_IDS.HTTP_LOOP_HELD,\n\t\tcode: null,\n\t\tevent: 'http.loop-held',\n\t\tcomponent: 'runtime.http',\n\t\tseverity: 'warn',\n\t\temission: 'direct',\n\t\tproblemPrefix: 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.',\n\t\tmessagePrefix: direct('runtime.http', 'http.loop-held', 'warn', 'A connection sent HTTP requests faster than they could be handled, kept everything else waiting and was closed.'),\n\t\tcause: 'uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. For more than 25 ms and 64 requests in a row, this connection was the only one served. Only a client that sends requests without waiting for the answers does that, or one that sends a request body in thousands of tiny chunks. Browsers and proxies do not.',\n\t\tconsequence: 'That connection was closed without a further answer. Every other connection goes on.',\n\t\tautomaticRecovery: 'None is needed. A client that connects again and sends the same way is closed again.',\n\t\tnextAction: 'If the client is your own script or load test, let it wait for the answers before it sends more, and send bodies in chunks of 1 KiB or more. If it is a stranger who keeps coming back, limit the connections of an address in the firewall or put a proxy in front.',\n\t\tsources: Object.freeze(['src/runtime/handler/http-helpers.js']),\n\t\tanchor: 'adapter-err-http-loop-held',\n\t\thelp: 'docs/errors.md#adapter-err-http-loop-held'\n\t}),\n",
-				"ours": ""
-			},
-			{
 				"lead": " * - `composed` - emitOperationalDiagnostic(), whose message reads\n *                `<event>: <problem>` inside the diagnostic line.\n * - `direct`   - emitOperationalEvent() with a literal message, so the line\n *                carries the message with no event repetition.\n * - `head`     - only the line head is invariant; severity and message vary by\n *                call site, so the prefix stops where the variation begins.\n * - `console`  - a plain console line with no diagnostic head, printed through\n *                adapterConsoleLine() so the emitted text IS the registry's\n *                prefix plus the call-site detail and the stable ID tag. These\n *                are the consequential failures that never enter the\n *                diagnostic-event pipeline (primary-thread and once-per-worker\n *                guidance lines), indexed so the text an operator saw resolves\n *                here like every other failure.\n",
 				"ours": " * - `direct`   - emitOperationalEvent(), which prints\n *                `[svelte-adapter-ws] <event>: <message>` plus an attributes\n *                JSON tail.\n * - `head`     - only the formatDiagnostic line head is invariant; severity\n *                and message vary by call site, so the prefix stops where the\n *                variation begins.\n * - `console`  - a plain console line printed through adapterConsoleLine()\n *                so the emitted text IS the registry's prefix plus the\n *                call-site detail and the stable ID tag.\n"
 			},
@@ -6803,6 +6795,10 @@
 			{
 				"lead": "\t// A dev console cannot resolve a repo-relative path; entries that\n\t// carry an absolute link render it instead of the packaged doc route.\n\treturn ' [' + entry.id + '] See: ' + (entry.link ?? entry.help);\n",
 				"ours": "\t// A console or an Error message cannot resolve the repo-relative docs\n\t// route, so only the stable id (which finds the entry anywhere) and an\n\t// absolute shortlink, when the entry has one, are appended.\n\treturn ' [' + entry.id + ']' + (entry.link ? ' See: ' + entry.link : '');\n"
+			},
+			{
+				"lead": "\t\tcause: 'uWebSockets.js reads one connection again and again while more data waits than fits into one read (512 KiB), and nobody else on this worker has a turn meanwhile. For more than 25 ms and 64 requests in a row, this connection was the only one served. Only a client that sends requests without waiting for the answers does that, or one that sends a request body in thousands of tiny chunks. Browsers and proxies do not.',\n",
+				"ours": "\t\tcause: 'Node reads up to 2 MiB of requests from one connection before the next has a turn, and handles them one after another in it. For more than 25 ms and 64 requests in a row this connection was the only one served. Only a client that sends requests without waiting for the answers does that, or one that sends a request body in thousands of tiny chunks. Browsers and proxies do not.',\n"
 			}
 		]
 	},
@@ -8145,8 +8141,36 @@
 				"ours": ""
 			},
 			{
-				"lead": "\n/**\n * The same for HTTP, where the parser hands over request after request of one\n * connection. Browsers and proxies wait for each answer, so a connection of theirs has one\n * request in a turn of the loop, however many visitors it carries. The limits\n * can therefore be much lower than for WebSockets.\n *\n * A response does not say which connection it belongs to. A look asks for the port,\n * and only when that is the one of the look before for the address, the clock and an\n * immediate that tells when the turn is over, as those cost more. All requests a\n * connection has in one turn come one after the other, so the same peer at two looks\n * in one turn means that everything in between was its own.\n *\n * @param {() => number} [clock]\n * @param {(callback: () => void) => unknown} [immediate]\n */\nexport function createRequestHold(clock = monotonicNow, immediate = setImmediateTimer) {\n\tlet sum = 0;\n\tlet looks = 0;\n\tlet port = 0;\n\tlet address = '';\n\tlet since = 0;\n\tlet waiting = false;\n\tconst turned = () => { waiting = false; };\n\n\tconst look = (/** @type {{ getRemotePort(): number, getRemoteAddress(): ArrayBuffer }} */ res) => {\n\t\tsum = 0;\n\t\tconst last = port;\n\t\tport = res.getRemotePort();\n\t\tif (port !== last) {\n\t\t\taddress = '';\n\t\t\treturn false;\n\t\t}\n\t\tconst from = Buffer.from(res.getRemoteAddress()).toString('latin1');\n\t\tif (waiting && from === address) return ++looks >= HOLD_LOOKS && clock() - since >= REQUEST_HOLD_MS;\n\t\taddress = from;\n\t\tlooks = 0;\n\t\tsince = clock();\n\t\tif (!waiting) {\n\t\t\twaiting = true;\n\t\t\timmediate(turned);\n\t\t}\n\t\treturn false;\n\t};\n\n\treturn (/** @type {any} */ res, /** @type {number} */ cost) => {\n\t\tsum += cost;\n\t\treturn sum >= LOOK_COST && look(res);\n\t};\n}\n",
-				"ours": "\n// HTTP has no such guard here. Every connection has a turn again after the 2 MiB, so\n// requests in a row do not keep the loop inside one read.\n"
+				"lead": "}\n\n/**\n",
+				"ours": "}\n\n// Node reads up to 2 MiB of a connection's requests before the next connection\n// has a turn, and the parser hands them over one after another inside that read.\n// Handling tens of thousands of them keeps the loop for seconds, even though the\n// turn ends afterwards: nobody else is served meanwhile. So a connection that has\n// a turn of the loop to itself with its requests is closed, like the one above.\n\n/** What one HTTP request counts. Everything below is in this unit. */\nexport const REQUEST_COST = 32;\n\n/** 32 requests, how many are handled between two looks. */\nconst LOOK_COST = 1024;\n\n/**\n"
+			},
+			{
+				"lead": " * The same for HTTP, where the parser hands over request after request of one\n * connection. Browsers and proxies wait for each answer, so a connection of theirs has one\n * request in a turn of the loop, however many visitors it carries. The limits\n * can therefore be much lower than for WebSockets.\n *\n * A response does not say which connection it belongs to. A look asks for the port,\n * and only when that is the one of the look before for the address, the clock and an\n * immediate that tells when the turn is over, as those cost more. All requests a\n * connection has in one turn come one after the other, so the same peer at two looks\n * in one turn means that everything in between was its own.\n",
+				"ours": " * 64 requests. A connection with fewer in one turn stays, however slow they are:\n * the few clients that do not wait for each answer send about ten ahead.\n */\nconst HOLD_LOOKS = 2;\n\n/**\n * How long one connection may have a turn of the loop to itself with its requests.\n * A visitor who connects waits for two turns, one to be let in and one to be read.\n */\nexport const REQUEST_HOLD_MS = 25;\n\n/**\n * The HTTP counterpart of createLoopHold, where the parser hands over request\n * after request of one connection inside a read. Browsers and proxies wait for\n * each answer, so a connection of theirs has one request in a turn of the loop,\n * however many visitors it carries; the limits can therefore be much lower than\n * for WebSockets. The connection is its socket, which stays the same across its\n * requests, so this keys on the socket as the one above keys on the connection.\n * An immediate ends a turn; two looks of one socket within a turn mean that\n * everything handled between them was that socket's own.\n"
+			},
+			{
+				"lead": "\tlet port = 0;\n\tlet address = '';\n",
+				"ours": "\t/** @type {object | null} */\n\tlet current = null;\n\t/** The last look was a different connection: its run starts at the next look, not here. */\n\tlet fresh = false;\n"
+			},
+			{
+				"lead": "\tconst look = (/** @type {{ getRemotePort(): number, getRemoteAddress(): ArrayBuffer }} */ res) => {\n",
+				"ours": "\tconst look = (/** @type {object} */ socket) => {\n"
+			},
+			{
+				"lead": "\t\tconst last = port;\n\t\tport = res.getRemotePort();\n\t\tif (port !== last) {\n\t\t\taddress = '';\n",
+				"ours": "\t\tif (socket !== current) {\n\t\t\tcurrent = socket;\n\t\t\tfresh = true;\n"
+			},
+			{
+				"lead": "\t\tconst from = Buffer.from(res.getRemoteAddress()).toString('latin1');\n\t\tif (waiting && from === address) return ++looks >= HOLD_LOOKS && clock() - since >= REQUEST_HOLD_MS;\n\t\taddress = from;\n",
+				"ours": "\t\tif (!fresh && waiting) return ++looks >= HOLD_LOOKS && clock() - since >= REQUEST_HOLD_MS;\n\t\tfresh = false;\n"
+			},
+			{
+				"lead": "\treturn (/** @type {any} */ res, /** @type {number} */ cost) => {\n",
+				"ours": "\treturn (/** @type {object} */ socket, /** @type {number} */ cost) => {\n"
+			},
+			{
+				"lead": "\t\treturn sum >= LOOK_COST && look(res);\n",
+				"ours": "\t\treturn sum >= LOOK_COST && look(socket);\n"
 			}
 		]
 	},
@@ -8235,5 +8259,11 @@
 	},
 	{
 		"file": "test/gap-notice-old-client-real.test.js"
+	},
+	{
+		"file": "test/smooth-resync-live-real.test.js"
+	},
+	{
+		"file": "test/smooth-resync-order-real.test.js"
 	}
 ]

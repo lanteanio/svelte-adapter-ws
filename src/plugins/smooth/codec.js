@@ -454,9 +454,7 @@ export class SmoothDecodeDict extends KeyDecodeDict {
 		this.ack = { maxEntries: 1, fields: this.fields, baseline: new Map(), slots: new Map(), lastNum: new Map() };
 		this.onEvict = (evictedKey) => {
 			knownRows.delete(this);
-			this.baseline.delete(evictedKey);
-			this.slots.delete(evictedKey);
-			this.lastNum.delete(evictedKey);
+			clearKeyState(this, evictedKey);
 		};
 	}
 
@@ -1470,21 +1468,30 @@ function readDeltaHead(r, dict, stagedFields) {
 	// References read directly until this frame assigns its first id.
 	const fields = (pairs) => {
 		const count = r.varint();
-		if (count * (pairs ? 2 : 1) > r.remaining) throw new RangeError();
-		const names = [];
+		const length = count * (pairs ? 2 : 1);
+		if (length > r.remaining) throw new RangeError();
+		const names = new Array(length);
+		let at = 0;
 		for (let i = 0; i < count; i++) {
 			const name = !stagedFields && r._buf[r.pos] > 1
 				? dict.fields.byId.get(r.varint() - 2) ?? null
 				: readStagedKey(r, dict.fields, stagedFields ??= createStagedKeys());
 			if (name === null) throw new RangeError();
-			names.push(name);
-			if (pairs) names.push(readValue(r));
+			names[at++] = name;
+			if (pairs) names[at++] = readValue(r);
 		}
 		return names;
 	};
 	const numFields = fields(false);
-	const litPairs = fields(true);
-	const remFields = fields(false);
+	// A numeric-only change has two consecutive zero counts.
+	let litPairs, remFields;
+	if (r._buf[r.pos] === 0 && r._buf[r.pos + 1] === 0) {
+		r.pos += 2;
+		litPairs = remFields = [];
+	} else {
+		litPairs = fields(true);
+		remFields = fields(false);
+	}
 	return { numFields, litPairs, remFields, stagedFields };
 }
 
@@ -1537,11 +1544,15 @@ class StagedMap {
 		if (this.has(key)) this.size--;
 		this.changes.set(key, undefined);
 	}
-	commit() {
+	commit(orders) {
 		for (const [k, value] of this.changes) {
-			if (value === undefined) this.base.delete(k);
-			else if (value instanceof StagedMap) value.commit();
-			else this.base.set(k, value);
+			if (value instanceof StagedMap) value.commit();
+			else {
+				// A removal or replacement has no nested commit to clear the old order.
+				if (orders) orders.delete(this.base.get(k));
+				if (value === undefined) this.base.delete(k);
+				else this.base.set(k, value);
+			}
 		}
 		numericOrders.delete(this.base);
 	}
@@ -1562,7 +1573,7 @@ function stageDict(dict) {
 function commitStage(staged) {
 	staged.baseline.commit();
 	staged.lastNum.commit();
-	staged.slots.commit();
+	staged.slots.commit(numericOrders);
 }
 
 /**
@@ -1725,8 +1736,8 @@ const noStreams = { list: [], fields: [] };
 /**
  * Read a group of distinct entities in one pass. Known streams change in place
  * and are restored on failure; everything else waits for the last bit. Return
- * undefined for a group that needs the general decoder (a new field name, a
- * reassigned id, a full dictionary, a repeated entity or a binary state), null
+ * undefined for a group that needs the general decoder (a reference
+ * to a reassigned id, limited room, a repeated entity or a binary state), null
  * for a malformed payload.
  * @param {ByteReader} r
  * @param {SmoothDecodeDict} dict
@@ -1734,7 +1745,8 @@ const noStreams = { list: [], fields: [] };
  */
 function readKnownBatch(r, dict, count) {
 	const rows = knownRows.get(dict) ?? [];
-	knownRows.delete(dict);
+	// Keep the WeakMap entry, but never let a failed read reuse partial rows.
+	knownRows.set(dict, null);
 	if (rows.length !== count) rows.length = count;
 	// Not sized in advance: the app gets this list, and it should have no holes.
 	const updates = [];
@@ -1742,19 +1754,42 @@ function readKnownBatch(r, dict, count) {
 	// Entities without streams, and the ids that this group assigns.
 	let opened;
 	let assigned;
+	let displaced;
+	let vacant = 0;
+	let stagedFields;
 	for (let i = 0; i < count; i++) {
 		const sub = r.u8();
 		const ref = r.varint();
+		// A second reference to the reassigned id needs the staged dictionary.
+		if (displaced && assigned.byId.has(ref - 2)) return;
 		let order = rows[i];
 		let key;
-		if (order?.ref === ref) key = order.key;
-		else {
+		if (order?.ref === ref) {
+			key = order.key;
+			// A repeated row from the last complete group already has
+			// its field list and streams, even after a numeric change.
+			if (sub === OP_STATE_DELTA_SAME) {
+				if (order.seen === seen) return;
+				order.seen = seen;
+				updates[i] = { key, data: { ...dict.baseline.get(key) } };
+				continue;
+			}
+		} else {
 			order = undefined;
 			if (ref === 0) {
 				// A leading zero assigns an id. It is read again with its key.
 				r.pos--;
 				key = readStagedKey(r, dict, assigned ??= createStagedKeys());
-				if (assigned.addedCount * 2 !== assigned.list.length) return;
+				if (assigned.addedCount * 2 !== assigned.list.length) {
+					// Each fresh stream map needs a distinct, unused entity to replace.
+					if (assigned.addedCount || sub !== OP_STATE_DELTA) return;
+					const old = dict.byId.get(assigned.list[assigned.list.length - 2]);
+					if (dict.baseline.has(key)) return;
+					// A previous removal can leave an id without a baseline to release.
+					if (!dict.baseline.has(old) && dict.baseline.size + ++vacant > dict.maxEntries) return;
+					(displaced ??= new Set()).add(old);
+					if (displaced.size * 2 !== assigned.list.length) return;
+				}
 			} else {
 				key = dict.byId.get(ref - 2);
 				if (key === undefined) return;
@@ -1772,7 +1807,8 @@ function readKnownBatch(r, dict, count) {
 			if (streams) order = numericOrders.get(streams);
 			else {
 				// The streams of a new entity stay out of the dictionary until the end.
-				if (opened?.has(key) || dict.baseline.size + count > dict.maxEntries) return;
+				const replacing = displaced && displaced.size > (opened?.size ?? 0);
+				if (opened?.has(key) || (!replacing && dict.baseline.size + count > dict.maxEntries)) return;
 				(opened ??= new Set()).add(key);
 			}
 			if (!order) {
@@ -1794,8 +1830,13 @@ function readKnownBatch(r, dict, count) {
 		const base = dict.baseline.get(key);
 		let head;
 		if (sub === OP_STATE_DELTA) {
-			head = readDeltaHead(r, dict);
-			if (head.stagedFields) return;
+			// A later head in this group can reference a name assigned here.
+			head = readDeltaHead(r, dict, stagedFields);
+			stagedFields = head.stagedFields;
+			// A rejected head must leave the previous list in the cache, even
+			// if every field is already known. New entities have no cache yet.
+			if (opened?.has(key)) order.head = head;
+			else order = { list: [], fields: null, head, streams, prior: order };
 		}
 		const fields = head ? head.numFields : dict.lastNum.get(key);
 		if (!head && !fields?.length) return null;
@@ -1811,7 +1852,7 @@ function readKnownBatch(r, dict, count) {
 					// A full entity gets room when a later row reassigns its id.
 					if (streams.size >= dict.fields.maxEntries) return;
 					// Duplicate fields use the same provisional stream.
-					if (!(streams instanceof StagedMap) && !opened?.has(key)) streams = new StagedMap(streams);
+					if (!(streams instanceof StagedMap) && !opened?.has(key)) order.streams = streams = new StagedMap(streams);
 					streams.set(field, stream = createStreamSlot());
 				}
 				list[j] = stream;
@@ -1819,11 +1860,18 @@ function readKnownBatch(r, dict, count) {
 			order.fields = fields;
 		}
 		const data = head ? buildDeltaBase(base, head.litPairs, head.remFields) : { ...base };
-		rows[i] = head ? { list: order.list, fields, head, streams } : order;
+		rows[i] = order;
 		updates[i] = { key, data };
+	}
+	if (displaced) {
+		for (const row of updates) if (displaced.has(row.key)) return;
 	}
 	if (!readStreams(new BitReader(r._buf, r.pos), rows, updates)) return null;
 	if (assigned) commitStagedKeys(dict, assigned);
+	if (displaced) {
+		for (const key of displaced) if (dict.baseline.has(key)) clearKeyState(dict, key);
+	}
+	if (stagedFields) commitStagedKeys(dict.fields, stagedFields);
 	for (let i = 0; i < count; i++) {
 		const { key, data } = updates[i];
 		const { head, streams } = rows[i];
@@ -1832,11 +1880,18 @@ function readKnownBatch(r, dict, count) {
 			continue;
 		}
 		if (head) {
+			let reusable;
 			commitHead(dict, key, streams, head);
 			if (streams instanceof StagedMap) streams.commit();
 			else if (opened?.has(key) && streams.size) dict.slots.set(key, streams);
-			// Resolve a changed list again after the new streams take effect.
-			rows[i] = undefined;
+			else if (rows[i].prior) {
+				const { prior, fields, list } = rows[i];
+				prior.fields = fields;
+				prior.list = list;
+				// Only a complete numeric order can serve the next same-row delta.
+				if (fields.length && !head.litPairs.length && !head.remFields.length) reusable = prior;
+			}
+			rows[i] = reusable;
 		}
 		dict.baseline.set(key, data);
 	}
@@ -1891,6 +1946,8 @@ function createStagedKeys(stageEviction) {
 }
 
 function clearKeyState(dict, key) {
+	// A staged group must wait for validation before releasing the cached order.
+	if (dict.slots instanceof Map) numericOrders.delete(dict.slots.get(key));
 	dict.baseline.delete(key);
 	dict.slots.delete(key);
 	dict.lastNum.delete(key);

@@ -10,6 +10,9 @@
  * command loss is recovered by reconciliation, never retransmission) and
  * `sync()` (an awaited request returning the authoritative catalog, the
  * caller's own entity key, its ack watermark, and a server time stamp).
+ * The transport passes through the reply object from the client event, or a
+ * shallow copy of it, so a live resync can compare its receive order with
+ * frames delivered while the Promise settles.
  * Injection keeps this module free of any framework above the adapter, and
  * makes the channel drivable by a deterministic harness with a scripted
  * transport.
@@ -46,7 +49,7 @@
 import { containSubscriber } from '../../client-store.js';
 import { reportStoreFailure } from '../../client-diagnostic.js';
 import { on, status, registerWireCodec, bindIngress } from '../../client.js';
-import { followStore } from '../../client-connection.js';
+import { followStore, watchFrameReceipts, frameReceipt, syncReplyReceipt } from '../../client-connection.js';
 import { withTopics } from '../../client-topics.js';
 import { subscribeClockSync } from '../../client-clock-sync.js';
 import { monotonicNow, now, setTimer, clearTimer, nextReconnectDelay, scheduleFrame, microtask } from '../../client-runtime.js';
@@ -500,13 +503,10 @@ export function createSmoothChannel(options) {
 	let wasOverflowed = false;
 	/** The resolved wire topic, learned from the first sync reply. */
 	let wireTopic = null;
+	/** @type {string | undefined} */
+	let rosterTopic;
 	/** @type {(() => void) | null} */
 	let tapUnsub = null;
-	// The inbound tap's subscribe synchronously replays the topic store's
-	// current value; a discrete event that landed before the tap bound would
-	// otherwise fire stale on bind, so server-event delivery is gated until the
-	// tap is live (continuous update/ack/remove frames tolerate the replay).
-	let tapLive = false;
 
 	/** @type {Array<{ id: number, cmd: any }>} */
 	let outQueue = [];
@@ -614,14 +614,16 @@ export function createSmoothChannel(options) {
 	}
 
 	const UNPACK_FAILED = {};
-	function unpackState(s) {
-		if (!(s instanceof BinaryState) && wireState === null) return s;
+	function unpackState(s, catalog = false) {
 		try {
-			if (s instanceof BinaryState) {
+			// A catalog comes from the RPC, never the binary frame decoder.
+			if (!catalog && s instanceof BinaryState) {
 				if (!decodeBinary) return UNPACK_FAILED;
 				s = decodeBinary(s.bytes);
 			}
 			if (wireState !== null) s = wireState.unpack(s);
+			// A decoder can destroy its channel, including during store replay.
+			if (destroyed) return UNPACK_FAILED;
 			return s;
 		} catch {
 			return UNPACK_FAILED; // malformed packed state: drop the frame
@@ -630,17 +632,23 @@ export function createSmoothChannel(options) {
 
 	// One authority update (a single frame, or one entry of a batched frame).
 	// `data` is the state as it came, packed or not; `t` is the server stamp.
-	function ingestUpdate(key, data, t, recvMono) {
-		if (typeof key !== 'string') return;
+	function ingestUpdate(key, data, t, recvMono, cellKey) {
+		if (destroyed || typeof key !== 'string') return;
 		const s = unpackState(data);
 		if (s === UNPACK_FAILED) return;
+		if (cellKey !== undefined) cellOf.set(key, cellKey);
+		if (syncChanges) {
+			// A base update changes the state without placing it in a new cell.
+			const cell = cellKey !== undefined ? { cellKey, receipt: frameReceipt } : cellOf.size ? syncChanges.get(key)?.cell : undefined;
+			syncChanges.set(key, { state: s, t, recvMono, cell, receipt: frameReceipt });
+		}
 		// An own-key update never enters the remote set (no ghost twin).
 		// While commands are in flight the acknowledgement is the
 		// reconciliation carrier and the frame is dropped; with nothing
 		// pending it is adopted as authoritative continuation - the
 		// server moves command-less entities (onMissing) and those
 		// updates are the owner's only feedback.
-		if (selfKey !== null && key === selfKey) {
+		if (key === selfKey) {
 			if (predictor.rebase(s)) revision++;
 			return;
 		}
@@ -658,6 +666,7 @@ export function createSmoothChannel(options) {
 		lastFrameAt = recvMono;
 		merged.delete(key);
 		smoother.ingestRemove(key);
+		syncChanges?.set(key, { remove: true, receipt: frameReceipt });
 		revision++;
 	}
 
@@ -679,7 +688,7 @@ export function createSmoothChannel(options) {
 				return;
 			}
 			if (res !== null) {
-				if (typeof d.t === 'number' && Number.isFinite(d.t)) {
+				if (Number.isFinite(d.t)) {
 					if (typeof res.sentMono === 'number') smoother.clock.seed(d.t, res.sentMono, recvMono);
 					else smoother.clock.sample(d.t, recvMono);
 					smoother.noteServerStamp(d.t);
@@ -716,7 +725,7 @@ export function createSmoothChannel(options) {
 			// A discrete event the topic store replays at subscribe time (a
 			// one-shot that landed before the tap bound) is stale: the tap is not
 			// yet live, so it is dropped rather than fired out of its moment.
-			if (!tapLive) return;
+			if (!tapUnsub) return;
 			// The authority's broadcast of a discrete one-shot event. The owner's
 			// own events are author-excluded server-side (their optimistic copy
 			// was delivered locally when the command was issued), so a frame
@@ -757,13 +766,22 @@ export function createSmoothChannel(options) {
 	function ingestCellEntry(event, key, data, t, cellKey, recvMono) {
 		if (destroyed || typeof key !== 'string') return;
 		if (event === 'update') {
-			cellOf.set(key, cellKey);
-			ingestUpdate(key, data, t, recvMono);
+			ingestUpdate(key, data, t, recvMono, cellKey);
 		} else if (event === 'remove') {
 			// A synchronized roster has no placement until its first update.
 			// Once placed, only the current cell can remove the entity.
 			const current = cellOf.get(key);
-			if (current === undefined ? !merged.has(key) : current !== cellKey) return;
+			if (current === undefined ? !merged.has(key) : current !== cellKey) {
+				// The roster clears earlier placements. A removal that looks stale
+				// now can still apply if the reply arrived after the last placement.
+				if (syncChanges) {
+					const change = syncChanges.get(key);
+					const removal = { remove: true, receipt: frameReceipt };
+					if (change?.cell) change.departure = removal;
+					else syncChanges.set(key, removal);
+				}
+				return;
+			}
 			cellOf.delete(key);
 			ingestRemove(key, recvMono);
 		}
@@ -797,40 +815,31 @@ export function createSmoothChannel(options) {
 		smoothName = null;
 	}
 
-	// Parse a sync reply's roster into the merged set plus a bulk ingest batch,
-	// pulling out the caller's own state (never a remote entity). Shared by the
-	// fresh and soft resync paths; unpacks through the wire codec and skips a
-	// malformed entry rather than aborting the whole roster.
-	function applyCatalog(states) {
-		let own;
-		const bulk = [];
-		for (let i = 0; i < states.length; i++) {
-			const s = states[i];
-			if (!s || typeof s.key !== 'string') continue;
-			let st = s.state;
-			if (wireState !== null) {
-				try {
-					st = wireState.unpack(st);
-				} catch {
-					continue; // malformed packed state: skip this entry
-				}
-			}
-			if (selfKey !== null && s.key === selfKey) {
-				own = st;
-				continue;
-			}
-			merged.set(s.key, st);
-			bulk.push({ key: s.key, data: st });
-		}
-		return { own, bulk };
-	}
-
 	// Commands belong to a socket whose sync established an entity. Neither
 	// an ingress binding nor a reply from the previous socket establishes it.
 	let binding = 0;
 	let synced = false;
 	let hasRoster = false;
 	let syncInFlight = false;
+	// A soft sync can still answer after it was superseded on this socket.
+	let pendingSyncs = 0;
+	// Retain the last decoded change per peer while a bound channel waits for
+	// its roster. Frames following the reply can arrive before its promise runs.
+	/** @typedef {{ remove: true, receipt: number, cell?: never, departure?: never }} Removal */
+	/** @type {Map<string, { state: any, t: number | undefined, recvMono: number, cell?: { cellKey: string, receipt: number }, departure?: Removal, receipt: number, remove?: false } | Removal> | null} */
+	let syncChanges = null;
+	/** @type {(() => void) | null} */
+	let stopSyncReceipts = null;
+
+	// Release the watch as soon as its binding ends, even when the
+	// transport never answers. An old promise cannot release its successor.
+	function resetPending() {
+		syncInFlight = false;
+		syncChanges = null;
+		stopSyncReceipts?.();
+		stopSyncReceipts = null;
+	}
+
 	// When to ask again after a failed sync. A permanent refusal leaves it at
 	// Infinity: only a new connection or an explicit resync() asks again.
 	let syncRetryAt = Infinity;
@@ -859,7 +868,7 @@ export function createSmoothChannel(options) {
 		if (!soft) {
 			if (syncInFlight && hasRoster) {
 				binding++;
-				syncInFlight = false;
+				resetPending();
 			}
 			hasRoster = false;
 		}
@@ -871,32 +880,43 @@ export function createSmoothChannel(options) {
 		}
 		synced = false;
 		syncInFlight = true;
+		const liveTap = tapUnsub;
+		if (liveTap) {
+			syncChanges = new Map();
+			stopSyncReceipts = watchFrameReceipts(rosterTopic, ++pendingSyncs);
+		}
 		syncRetryAt = Infinity;
 		const sendMono = monotonicNow();
 		/** @type {any} */
 		let refusal = null;
 		Promise.resolve()
-			.then(() => !destroyed && current === binding ? transport.sync() : null)
+			.then(() => current === binding ? transport.sync() : null)
 			.then((reply) => {
-				if (destroyed || current !== binding) return;
-				if (reply === null || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
+				const receipt = reply && syncReplyReceipt(reply);
+				if (current !== binding) return;
+				if (!reply || typeof reply !== 'object') throw smoothError('sync answered without a catalog');
 				const recvMono = monotonicNow();
-				if (tapUnsub === null && typeof reply.topic === 'string') {
+				const named = typeof reply.topic === 'string';
+				if (named && !tapUnsub) {
 					// First successful sync names the wire topic; the tap binds
 					// once and survives reconnects (topic stores are name-keyed).
 					// The subscribe replays the store's current value synchronously
-					// while `tapLive` is still false, so any event buffered before
+					// while `tapUnsub` is still null, so any event buffered before
 					// the bind is dropped; it goes live for every later frame.
-					wireTopic = SMOOTH_TOPIC_PREFIX + reply.topic;
-					tapUnsub = on(wireTopic).subscribe(ingest);
-					tapLive = true;
+					rosterTopic = reply.topic;
+					wireTopic = SMOOTH_TOPIC_PREFIX + rosterTopic;
+					const off = on(wireTopic).subscribe(ingest);
+					// Replay can end this binding before subscribe returns.
+					if (current !== binding) return off();
+					tapUnsub = off;
 				}
+				const previousSelf = selfKey;
 				if (typeof reply.you === 'string') selfKey = reply.you;
 				lcEnabled = reply.lc === 1 || reply.lc === true;
 				// Cells mode: register this channel's cell-frame sink under its topic
 				// name so the module-level sink routes `__smoothcell:<name>#` frames
 				// here. Idempotent across reconnects (name-keyed).
-				const cells = (reply.cells === 1 || reply.cells === true) && typeof reply.topic === 'string';
+				const cells = (reply.cells === 1 || reply.cells === true) && named;
 				if (!cells || reply.topic !== smoothName) detachCells();
 				if (cells) {
 					stopCellEvents ??= listenForCellEvents();
@@ -907,7 +927,15 @@ export function createSmoothChannel(options) {
 						getRefEpochMs: () => peekServerNow() ?? now()
 					});
 				}
-				const stampT = typeof reply.t === 'number' && Number.isFinite(reply.t) ? reply.t : undefined;
+				const stampT = Number.isFinite(reply.t) ? reply.t : undefined;
+				if (receipt && syncChanges) {
+					for (const [key, change] of syncChanges) {
+						if (change.cell?.receipt > receipt) continue;
+						if (change.departure?.receipt > receipt) syncChanges.set(key, change.departure);
+						else if (change.receipt <= receipt) syncChanges.delete(key);
+						else change.cell = undefined;
+					}
+				}
 				const states = Array.isArray(reply.states) ? reply.states : [];
 				const ack = typeof reply.ack === 'number' ? reply.ack : 0;
 
@@ -917,7 +945,7 @@ export function createSmoothChannel(options) {
 				// reset before seeding it.
 				let easeFrom = null;
 				if (!soft) {
-					if (resumeEaseMs > 0 && merged.size > 0 && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
+					if (resumeEaseMs > 0 && merged.size && lastFrameAt >= 0 && recvMono - lastFrameAt <= snapGapMs) {
 						easeFrom = smoother.renderedSnapshot();
 					}
 					smoother.reset();
@@ -927,12 +955,43 @@ export function createSmoothChannel(options) {
 				}
 				merged.clear();
 				cellOf.clear();
-				if (stampT !== undefined) smoother.clock.seed(stampT, sendMono, recvMono);
-				const { own, bulk } = applyCatalog(states);
-				if (soft) smoother.compact(merged);
-				if (bulk.length > 0) {
-					smoother.ingest({ event: 'bulk', data: bulk, t: stampT }, recvMono);
+				if (stampT != null) smoother.clock.seed(stampT, sendMono, recvMono);
+				// Decode once in roster order. Keep the same iteration order for
+				// replaced peers, but never put superseded samples in the rings.
+				let own;
+				const bulk = [];
+				for (const s of states) {
+					if (typeof s?.key !== 'string') continue;
+					const st = unpackState(s.state, true);
+					// Even a failing unpack can start a replacement sync. Its
+					// buffered changes belong to that request alone.
+					if (current !== binding) return;
+					if (st === UNPACK_FAILED) continue;
+					if (s.key === selfKey) {
+						own = st;
+						continue;
+					}
+					merged.set(s.key, st);
+					if (!syncChanges?.has(s.key)) bulk.push({ key: s.key, data: st });
 				}
+				if (bulk.length) smoother.ingest({ event: 'bulk', data: bulk, t: stampT }, recvMono);
+				if (syncChanges) {
+					// Fresh rings and placements started empty. On soft resume
+					// compact() below removes every ring absent from the result.
+					for (const [key, change] of syncChanges) {
+						if (change.remove) {
+							merged.delete(key);
+						} else if (key === selfKey) {
+							own = change.state;
+						} else {
+							merged.set(key, change.state);
+							if (change.cell) cellOf.set(key, change.cell.cellKey);
+							if (!soft || key === previousSelf) smoother.ingestUpdate(key, change.state, change.t, change.recvMono);
+						}
+					}
+					syncChanges = null;
+				}
+				if (soft) smoother.compact(merged);
 				// Arm the ease AFTER the rings exist so each entity eases toward the
 				// position the new basis renders, not a guess made before the rebuild.
 				if (easeFrom !== null) smoother.armResumeEase(easeFrom, resumeEaseMs);
@@ -944,7 +1003,7 @@ export function createSmoothChannel(options) {
 				// so its ingress command route is now registered. Converge the
 				// ingress binding if the first announce (sent on connect) raced ahead
 				// of that lazy load; a no-op once the binding is already live.
-				if (ingressHandle !== null && !ingressHandle.live()) ingressHandle.reannounce();
+				if (ingressHandle && !ingressHandle.live()) ingressHandle.reannounce();
 				synced = current === binding;
 				if (synced) hasRoster = true;
 				syncFailures = 0;
@@ -952,17 +1011,18 @@ export function createSmoothChannel(options) {
 			})
 			.catch((error) => {
 				// A failed sync leaves the channel on its current basis.
-				if (destroyed || current !== binding) return;
+				if (current !== binding) return;
 				const code = error?.code;
 				if (!FINAL_REFUSALS.includes(code)) syncRetryAt = monotonicNow() + nextReconnectDelay(1000, 15000, syncFailures++);
 				if (typeof code === 'string' && !UNANSWERED.includes(code)) refusal = error;
 			})
 			.finally(() => {
-				if (destroyed || current !== binding) return;
-				syncInFlight = false;
+				if (liveTap) pendingSyncs--;
+				if (current !== binding) return;
+				resetPending();
 				if (outQueue.length > 0 || !synced) scheduleFlush();
 				// Last, because the callback may call resync() at once.
-				if (refusal !== null) setRefused(refusal.code, String(refusal.message ?? ''));
+				if (refusal) setRefused(refusal.code, String(refusal.message ?? ''));
 			});
 	}
 
@@ -1113,7 +1173,7 @@ export function createSmoothChannel(options) {
 		prevStatus = s;
 		binding++;
 		synced = false;
-		syncInFlight = false;
+		resetPending();
 		syncRetryAt = Infinity;
 		syncFailures = 0;
 		if (s === 'open') resync(hasRoster ? 'soft' : 'fresh');
@@ -1468,9 +1528,11 @@ export function createSmoothChannel(options) {
 		destroy() {
 			if (destroyed) return;
 			destroyed = true;
+			binding++;
+			resetPending();
 			detachCells();
 			cellOf.clear();
-			if (tapUnsub !== null) tapUnsub();
+			tapUnsub?.();
 			clockSyncUnsub();
 			statusUnsub();
 			leaveFrames?.();

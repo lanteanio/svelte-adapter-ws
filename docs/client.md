@@ -113,11 +113,11 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 
 | Import | Size |
 |---|---:|
-| `status` | 5.5 KB |
-| `connectCore` | 8.2 KB |
-| `on` | 10.6 KB |
-| `connect` | 13.2 KB |
-| everything | 16.2 KB |
+| `status` | 5.9 KB |
+| `connectCore` | 8.6 KB |
+| `on` | 11.0 KB |
+| `connect` | 13.5 KB |
+| everything | 16.6 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
 
@@ -162,6 +162,27 @@ becomes visible or when the network returns. Use
 `connect({ wakeJitterMs: 250 })` to spread reconnects over a random delay of
 up to 250 ms. The limit is 500 ms. Overlapping wake events share one deadline.
 Initial connections and ordinary retry backoff keep their usual timing.
+
+Firefox delays repeated WebSocket handshakes after connection failures.
+After a failed handshake to the page's own origin, the client in Firefox
+checks reachability with a credential-free `HEAD /healthz` on the next
+scheduled retry. This includes a root URL with or without the trailing
+slash, such as `wss://example.com` and `wss://example.com/`. Any HTTP
+response, even a 404, is enough to open the socket. A refused request
+follows the usual retry schedule and counts
+against `maxReconnectAttempts`. The first stalled request gives way to the
+socket after one second. A connection refusal on Windows can take longer
+than that. If probes keep timing out, the client counts that second toward
+the next retry delay and avoids queuing a handshake on every timeout.
+If Firefox reports that the page's Content Security Policy blocks the
+check, subsequent retries use the socket directly. The client also skips
+the check when `fetch` or `AbortController` is unavailable. For other HTTP
+failures, it tries the socket directly on the first retry at least 30 seconds
+after a failed handshake or on its last allowed retry, whichever comes first.
+
+The client checks the browser once when creating the connection. The first
+connection, other origins, other browsers, custom URL resolvers, auth
+preflight and alternate transports keep their usual connection path.
 
 `sendQueued(data)` holds up to 1,000 pending messages in memory and drops
 the oldest on overflow. If a disconnect interrupts a flush, the first refused

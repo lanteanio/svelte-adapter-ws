@@ -2131,6 +2131,14 @@ export interface Platform {
 	 * this one; deliveries it has already allowed are still settled.
 	 */
 	observeDelivery(observer: DeliveryObserver): () => void;
+	/**
+	 * Take a connection off a topic. Returns `true` and runs the `unsubscribe`
+	 * hook when it was subscribed. A subscribe that still waits for its hook is
+	 * canceled, which counts as a removal too.
+	 *
+	 * If the closed socket refuses the removal, this returns `false`, increments
+	 * `platform.closedWsAborts` and skips the unsubscribe hook.
+	 */
 	unsubscribe(ws: PortableWebSocket<any>, topic: string): boolean;
 	/**
 	 * Authorize a connection to publish to `topic` via the client-driven relay

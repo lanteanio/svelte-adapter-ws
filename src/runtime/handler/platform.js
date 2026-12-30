@@ -3218,6 +3218,9 @@ export const platform = {
 	},
 
 	/**
+	 * Late calls find the memberships of a closed socket already deducted. If it
+	 * refuses the removal, return `false` without running the unsubscribe hook.
+	 *
 	 * @param {object} facade
 	 * @param {string} topic
 	 * @returns {boolean}

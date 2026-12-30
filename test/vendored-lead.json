@@ -1,14 +1,10 @@
 {
 	"repo": "svelte-adapter-uws",
-	"rev": "884a57506eb7",
-	"exportsRevision": "884a57506eb7",
+	"rev": "7097bc16979e",
+	"exportsRevision": "7097bc16979e",
 	"exportsFileRevisions": {},
 	"exportsDeclarations": {},
 	"why": "The commit of the lead adapter this repo vendored from. The parity gate reads the lead at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declaration files that were carried from a later commit, exportsDeclarations single declarations of a file.",
-	"fileRevisions": {
-		"src/plugins/crdt/merge.js": "b3295c2c6e7f",
-		"test/crdt-merge.test.js": "b3295c2c6e7f",
-		"src/runtime/sim-cluster.js": "38c98991dbab"
-	},
+	"fileRevisions": {},
 	"fileSections": {}
 }

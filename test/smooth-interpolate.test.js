@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterAll, beforeEach, afterEach, vi } from 'vitest';
 import {
 	SampleRing,
 	createSmoother,
@@ -52,6 +52,8 @@ globalThis.requestAnimationFrame = /** @type {any} */ ((cb) => setTimeout(cb, 0)
 globalThis.cancelAnimationFrame = /** @type {any} */ ((h) => clearTimeout(h));
 
 const { createSmoothChannel } = await import('../src/plugins/smooth/client.js');
+const connection = await import('../src/client-connection.js');
+afterAll(() => connection.singleton?.close());
 const { cursor } = await import('../src/plugins/cursor/client.js');
 const { attachCursorWorker } = await import('../src/plugins/cursor/cursor-worker.js');
 const { setRuntimeEnv, resetRuntimeEnv } = await import('../src/client-runtime.js');
@@ -471,6 +473,37 @@ describe('createSmoother', () => {
 		rt = s.beginFrame(100_000);
 		s.sampleInto('a', rt, out);
 		expect(s.motionPending).toBe(false);
+	});
+
+	it.each([
+		[180, 80, FRESH_COASTING],  // 100 ms of the gap is the interpolation delay
+		[350, 250, FRESH_COASTING], // at the extrapolation cap
+		[425, 125, FRESH_STALE]     // halfway back after the cap
+	])('samples a stop on either side of the first frame after a %i ms gap', (gap, travelMs, freshness) => {
+		for (const repeatFirst of [true, false]) {
+			const s = createSmoother(opts);
+			const draw = (t) => s.sampleInto('a', s.beginFrame(t), out);
+			s.ingest(update('a', 330, 0, 1000), 1000);
+			s.ingest(update('a', 360, 0, 1050), 1050); // 30 px in 50 ms
+			draw(1050);
+			const next = 1050 + gap;
+			// Same server stamps and arrival time. Only the order of the
+			// queued socket read and the first paint after the gap changes.
+			const repeat = () => s.ingest(update('a', 360, 0, 1150), next);
+			if (repeatFirst) repeat();
+			draw(next);
+			expect(out.fresh).toBe(repeatFirst ? FRESH_LIVE : freshness);
+			expect(out.x).toBeCloseTo(360 + (repeatFirst ? 0 : (30 / 50) * travelMs));
+			if (!repeatFirst) {
+				expect(out.x - 360).toBeGreaterThan(40);
+				repeat();
+			}
+			for (const t of [next + 150, next + 800]) {
+				expect(draw(t)).toBe(SAMPLE_SETTLED);
+				expect(out).toEqual({ x: 360, y: 0, fresh: FRESH_LIVE });
+				expect(s.motionPending).toBe(false);
+			}
+		}
 	});
 
 	it('eases back what was drawn past the place where an entity turns out to rest', () => {

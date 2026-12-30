@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The README and the migration guide install the current release on SvelteKit 2 and 3.
 - The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
   and that the page knows the numbers of `ctx.rng` in advance.
+- The [smooth authority guide](./docs/smooth-authority.md) explains how the first
+  frame after a pause can show motion past a stop while the last repeated position
+  awaits delivery.
+- The [plugin guide](./docs/plugins.md#presence-and-cursor-snapshots) says in
+  which request a presence diff goes out when several changes share a timer.
+- The types and the [development lifecycle](./docs/development-lifecycle.md) say what
+  `platform.unsubscribe` does after a socket has closed.
 - The [proxy guide](./docs/proxies.md) has complete configurations for nginx,
   Caddy, Apache, HAProxy and Traefik. `npm run test:proxies` checks them.
 - Clarified which protocol bindings and close behavior apply to the server.
@@ -27,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The default presence field-name filter refuses names longer than 64 UTF-16 code units
+  before looking them up in its cache, so a long client-provided name is not hashed
+  for that lookup.
 - A key or certificate pasted into `SSL_KEY` or `SSL_CERT` as text instead of a
   file path is no longer printed when startup refuses it. If this happened to
   you, treat the key in the deploy log as leaked and replace it.
@@ -533,6 +543,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Loading a module that is already in the Vite 5 development server costs
+  less. Imports interrupted by an edit still recover from circular dependencies.
+- For repeated server imports of the same URL on Vite 5, the adapter can
+  reuse the module graph entry without an extra asynchronous lookup.
+  Plugins can still redirect an already loaded URL through a [module
+  graph subclass or prototype override](./docs/development-lifecycle.md#module-graph-on-vite-5)
+  and call the previous resolver from a replacement. A plugin that binds
+  the graph's invalidation method and prevents extensions keeps Vite's
+  normal URL resolution.
+- Closing the Vite 5 server restores the loader and resolver even if a
+  later plugin sealed the module graph.
 - The server type `WebSocket` now requires its user data type argument, as it
   does on the other adapters. Use `WebSocket<unknown>` in place of a bare
   `WebSocket`, or supply the type your upgrade hook returns.
@@ -557,6 +578,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   server no longer visits every item to merge deletions before writing the bytes.
 - On a first sync after an edit, the CRDT authority no longer encodes the whole
   document twice in the same format to answer a client with an empty state vector.
+- When a tab is missing a small CRDT edit, the authority can send just that
+  edit without encoding the whole document to compare sizes.
 - Replacing one ordinary map value in a CRDT document is faster. The authority
   checks the update directly instead of decoding it twice.
 - A client update that would take a CRDT document within a few hundred bytes of
@@ -597,9 +620,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on `createSmoothChannel` puts them into a frame callback of your own.
 - The Smooth client takes the entries of a batch without building an event for
   each. A cell batch of 32 entities takes 30% less time and a third less memory.
-- The Smooth client reads a group once when an entity enters, leaves, returns
-  or sends a plain position; it used to start over with a slower decoder.
-  This adds about 170 Brotli bytes to the Smooth client.
+- The Smooth client releases an entity's cached field list on removal
+  or dictionary eviction, even if the old streams are still in use. It
+  also discards temporary streams and keeps the previous field order
+  when it rejects an incomplete group.
+- The Smooth client can use the fast group decoder even when an entity
+  enters, leaves, returns, sends a plain position or introduces a field.
+  Later entries can use the new field name in the same pass. When the
+  same entities update the same fields, it reuses their field lists,
+  even on the first repeat after an existing field resumes changing.
+  Reading numeric changes skips two empty lists. The additional
+  decoder changes add 373 Brotli bytes to the Smooth client.
+- Several new entities in a Smooth group can reuse IDs from a full
+  dictionary without making the client read the earlier entries again.
+  This also works for IDs left by removals when the new states fit.
 - A smooth channel sends commands only after the first sync of an open
   connection. Until then it keeps the newest 256, and `resync()` does nothing.
 - Presence shares field updates across subscribers using opcode 4 in
@@ -823,6 +857,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Vite 5 now respects a plugin's redirect of an already loaded server module
+  when it copies the graph's property descriptors to a subclass.
+- Vite 5 starts and reloads WebSocket handlers when an earlier plugin
+  prevents extensions on the module graph, including through a transparent
+  proxy. If server configuration fails, the adapter releases its shared
+  hooks before reporting the error. A replaced server cannot reinstall
+  them when an earlier configuration read finishes. The
+  [development lifecycle](./docs/development-lifecycle.md#module-graph-on-vite-5)
+  explains which methods a plugin has to leave configurable.
+- A Smooth channel keeps peers that arrive during a live resync and keeps later
+  departures removed. The sync roster no longer replaces those newer changes,
+  whether the channel rebuilds after `resync()` or resumes on a surviving socket.
+- A live Smooth resync now applies the socket's actual receive order: updates
+  and removals before the reply yield to its roster, even through an awaited
+  RPC reply. Tracking the order leaves application events and sync replies
+  unchanged, including their own keys when copied with `Object.assign`.
+  A status event with the same fields as an empty RPC roster no longer
+  changes which peer updates survive a copy of that roster.
+  An older request that answers last no longer changes the order of a
+  copied empty roster with a distinct reply header.
+  The client builds the interpolation batch in the same pass that decodes
+  the roster and leaves out rows superseded by later frames.
+  A decoder that starts a fresh sync during refocus no longer loses updates
+  for that request. Destroying the channel from the decoder stops the
+  current roster and releases the subscription even during its first replay.
+  Browser builds that omit Smooth can drop the roster tracking code.
+- A cell-batch departure buffered behind a live Smooth sync reply now removes
+  a peer first named by that reply or placed in another cell before it.
+  A newer placement still protects a peer from a stale departure. Other
+  updates in the same batch still reach the channel.
+- Firefox recovers from longer outages without repeatedly queuing
+  WebSocket handshakes while the server is unreachable. The client
+  checks the same origin over HTTP only after a failed handshake, including
+  when a full WebSocket URL omits the trailing slash.
+  Slow connection refusals on Windows no longer trigger a WebSocket
+  attempt on every HTTP timeout. When Firefox reports that the page
+  blocks the check or the browser lacks the HTTP APIs it needs, the
+  client continues with ordinary WebSocket retries. Other browsers skip
+  the reachability checks without repeating browser detection on each retry.
 - `platform.grantPublish` returns `false` and binds nothing for a topic that
   `platform.subscribe` refuses as `INVALID_TOPIC`. A `game` frame of such a
   client is answered with `game-denied`; it could close the connection.

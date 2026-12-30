@@ -17,6 +17,111 @@ const SOCKET_CONNECTING = 0;
 export const SOCKET_OPEN = 1;
 const WIRE_RELOAD_INTERVAL_MS = 60000;
 
+// While a Smooth channel waits for a new roster, the receive order of its
+// reply and live frames decides which state wins. Keep that bookkeeping
+// private, including for unrelated events that happen to carry a states array.
+const frameReceiptWatchers = new Map();
+export let frameReceipt = 0;
+const syncReplyReceipts = new WeakMap();
+// The topic plane can ship without Smooth. Install its receiver only while
+// a channel is waiting, so other clients can drop the roster bookkeeping.
+export let recordFrameReceipt;
+
+export function watchFrameReceipts(topic, pending = 1) {
+	let watcher = frameReceiptWatchers.get(topic) ?? { count: 0, active: [] };
+	frameReceiptWatchers.set(topic, watcher);
+	// Each watch records [first excluded receipt, pending calls, peak overlap].
+	const request = [frameReceipt, pending, 0];
+	watcher.active.unshift(request);
+	watcher.count += pending;
+	for (const active of watcher.active) active[2] = Math.max(active[2], watcher.count);
+	recordFrameReceipt = receiveFrame;
+	return () => {
+		if (!watcher) return;
+		watcher.active.splice(watcher.active.indexOf(request), 1);
+		watcher.count -= pending;
+		if (!watcher.count) frameReceiptWatchers.delete(topic);
+		watcher = null;
+		if (!frameReceiptWatchers.size) recordFrameReceipt = undefined;
+	};
+}
+
+export function syncReplyReceipt(reply) {
+	const { states, topic } = reply;
+	const receipt = syncReplyReceipts.get(reply) ?? syncReplyReceipts.get(states) ?? syncReplyReceipts.get(states?.[0]);
+	if (!states?.length) {
+		// 0 for an omitted roster, 1 for an empty array. Visit sources in
+		// priority order, with actual RPCs before lookalike application events.
+		for (const list of frameReceiptWatchers.get(topic)?.[+Array.isArray(states)] ?? []) {
+			if (list) for (const header of list) {
+				// [you, t, ack, receipt, settled]. A match can still be needed by
+				// another channel whose transport shared the same reply.
+				if (receipt ? header[3] === receipt : header[0] === reply.you && header[1] === reply.t && header[2] === reply.ack) {
+					header[4] = true;
+					return header[3];
+				}
+			}
+		}
+	}
+	return receipt;
+}
+
+function markSyncReply(reply, frame) {
+	const states = reply?.states;
+	const array = Array.isArray(states);
+	if (!array && typeof reply?.you !== 'string' && typeof reply?.topic !== 'string') return;
+	syncReplyReceipts.set(reply, frameReceipt);
+	// A wrapper can copy both the reply and its array. The first row is
+	// still shared. Empty rosters have no row. A superseded sync may answer
+	// last, before the active promise runs. Bound each list by the peak
+	// number of overlapping syncs plus the latest candidate.
+	if (array) syncReplyReceipts.set(states, frameReceipt);
+	const first = states?.[0];
+	if (first && typeof first === 'object') syncReplyReceipts.set(first, frameReceipt);
+	else if (!states?.length) {
+		const watcher = frameReceiptWatchers.get(reply.topic);
+		if (!watcher) return;
+		const headers = watcher[+array] ??= [];
+		// Native RPC, custom envelope, flat sync, flat reply, other event.
+		const { event } = frame;
+		const slot = frame.topic === '__rpc' ? 0
+			: event === 'sync' || event === 'reply'
+				? frame.data !== reply ? 1 : event === 'sync' ? 2 : 3
+				: 4;
+		let list = headers[slot] ??= [];
+		const oldest = watcher.active.at(-1);
+		if (list.length > oldest[2]) {
+			// Reserve candidates for the newest watches first. A reply
+			// predating a watch cannot have answered its request. Prefer
+			// unsettled replies, then an earlier shared reply.
+			const candidates = list.sort((a, b) => a[4] - b[4] || a[3] - b[3]);
+			list = headers[slot] = [];
+			for (const request of watcher.active) {
+				// Keep the full overlap for the longest wait: a late answer
+				// to a timed-out request and a shared reply can both look
+				// current after the other channels have finished.
+				const [after, pending] = request;
+				let left = request === oldest ? oldest[2] - list.length : pending;
+				for (let i = 0; i < candidates.length && left; i++) {
+					if (candidates[i][3] <= after) continue;
+					list.push(candidates.splice(i--, 1)[0]);
+					left--;
+				}
+			}
+		}
+		list.push([reply.you, reply.t, reply.ack, frameReceipt, 0]);
+	}
+}
+
+function receiveFrame(frame) {
+	frameReceipt++;
+	const data = frame?.data;
+	if (data === null || typeof data !== 'object') return;
+	markSyncReply(data.reply, frame);
+	markSyncReply(data.data, frame);
+	markSyncReply(data, frame);
+}
+
 /**
  * Load the page again when the server speaks a newer wire. The tab records the
  * time first, and a reload that still brings back this client is not repeated
@@ -1054,7 +1159,7 @@ export { classifyCloseCode };
  *   the topic members (`on`, `_onEvent`, `subscribe`, `events` and the rest)
  *   arrive with the topic plane
  */
-function createConnection(options, urlResolver, authPreflight, retryInternalError, diagnostics, openTransport = (url) => new WebSocket(url), helloCaps = buildHelloCaps) {
+function createConnection(options, urlResolver, authPreflight, retryInternalError, diagnostics, openTransport, helloCaps = buildHelloCaps) {
 	const {
 		url,
 		refreshOnUnauthorized = false,
@@ -1096,6 +1201,15 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	let attempt = 0;
 	// Delay escalation is independent of the number of actual retries.
 	let backoffAttempt = 0;
+	let probeUntil = 0;
+	let stalledProbe = false;
+	let probeAllowed;
+	try {
+		if (openTransport || authPreflight || urlResolver || !navigator.userAgent.includes('Firefox/')) probeAllowed = false;
+	} catch {
+		// Non-browser clients use ordinary socket retries.
+		probeAllowed = false;
+	}
 	let intentionallyClosed = false;
 	// Set when the server permanently rejects us (terminal close code) or when
 	// retries are exhausted. Distinct from intentionallyClosed (user-initiated).
@@ -1440,8 +1554,76 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 * @param {number} generation
 	 */
 	function openSocket(targetUrl, generation) {
+		// Firefox queues increasingly long delays inside new WebSocket after
+		// failed handshakes. Use HTTP to notice recovery between attempts.
+		// Keep a direct attempt for the last retry and for WS-only policies.
+		if (!probeUntil) return dial(targetUrl, generation);
 		try {
-			ws = openTransport(targetUrl);
+			if (probeAllowed !== false && monotonicNow() < probeUntil && attempt < maxReconnectAttempts &&
+				typeof AbortController === 'function' && typeof fetch === 'function' &&
+				new URL(targetUrl).origin === window.location.origin.replace(/^http/, 'ws')) {
+				// A refused connection and a blocked request both reject fetch.
+				// Firefox can report the block after the promise has settled.
+				if (probeAllowed === undefined) {
+					listen(document, 'securitypolicyviolation', event => {
+						const violation = /** @type {SecurityPolicyViolationEvent} */ (event);
+						if (violation.disposition === 'enforce' && violation.effectiveDirective === 'connect-src' &&
+							violation.blockedURI === location.origin + '/healthz') probeAllowed = false;
+					});
+					probeAllowed = true;
+				}
+				return probe(targetUrl, generation);
+			}
+		} catch {
+			// Leave invalid URLs and non-browser callers to the regular dial path.
+		}
+		dial(targetUrl, generation);
+	}
+
+	/** @param {string} targetUrl @param {number} generation */
+	async function probe(targetUrl, generation) {
+		const controller = new AbortController();
+		resolveInFlight = resolveAbort = controller;
+		socketAttemptTimer = setTimer(() => {
+			// A fetch wrapper can ignore the abort signal.
+			finish(undefined, true);
+			controller.abort();
+		}, 1000);
+		let reachable;
+		try {
+			// Any status proves reachability. Never send a socket URL, cookie
+			// or referrer to the probe, even on a redirect.
+			reachable = await fetch(location.origin + '/healthz', {
+				method: 'HEAD', credentials: 'omit', cache: 'no-store', redirect: 'manual',
+				referrerPolicy: 'no-referrer', signal: controller.signal
+			});
+		} catch {
+			// A refused or aborted fetch has no HTTP response.
+		}
+		finish(reachable);
+
+		/** @param {Response | undefined} answered @param {boolean} [stalled] */
+		function finish(answered, stalled = false) {
+			if (resolveInFlight !== controller || !currentAttempt(generation)) return;
+			resolveInFlight = resolveAbort = null;
+			clearSocketAttemptTimer();
+			// Windows can take longer to report a refusal than the probe deadline.
+			// Try the socket once on a stall, then give HTTP time to recover.
+			if (answered || (stalled && !stalledProbe) || monotonicNow() >= probeUntil) {
+				stalledProbe = stalled;
+				dial(targetUrl, generation);
+			} else {
+				reconnectAttemptReserved = false;
+				statusStore.set('disconnected');
+				if (currentAttempt(generation)) scheduleReconnect(undefined, undefined, undefined, stalled ? 1000 : 0);
+			}
+		}
+	}
+
+	/** @param {string} targetUrl @param {number} generation */
+	function dial(targetUrl, generation) {
+		try {
+			ws = openTransport ? openTransport(targetUrl) : new WebSocket(targetUrl);
 		} catch {
 			reconnectAttemptReserved = false;
 			if (urlResolver) failAttempt(generation, urlResolver.fail());
@@ -1498,6 +1680,8 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			resetBackoff();
+			probeUntil = 0;
+			stalledProbe = false;
 			lastCloseCode = 0;
 			lastCloseReason = '';
 			lastWireMismatch = undefined;
@@ -1549,7 +1733,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 				const { data } = rawEvent;
 				if (data instanceof ArrayBuffer) {
 					if (data.byteLength > MESSAGE_LIMIT) dropOversized(data.byteLength, frames?.topicOf(data));
-					else if (!link.clock?.onBinary(data)) receiver?.binary(data);
+					else if (!link.clock?.onBinary(data)) { recordFrameReceipt?.(); receiver?.binary(data); }
 					return;
 				}
 				// Reject oversized messages to prevent main-thread blocking.
@@ -1606,6 +1790,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			// Replacing or pausing a socket already cleared its retry state. A
 			// late close must not clear retries belonging to the new socket.
 			if (ws !== sock && ws !== opening) return;
+			probeUntil = ws === opening && probeAllowed !== false ? monotonicNow() + 30000 : 0;
 			clearSocketAttemptTimer();
 			reconnectAttemptReserved = false;
 			ws = null;
@@ -1780,8 +1965,9 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 	 * @param {number} [overrideDelayMs] a pre-rolled delay that does not advance the backoff
 	 * @param {number} [floorMs] the least delay the server asked for (Retry-After)
 	 * @param {number} [refetchDelayMs] an explicit bounded delay for a refetch retry
+	 * @param {number} [probeMs] time already spent waiting for a stalled HTTP probe
 	 */
-	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs) {
+	function scheduleReconnect(overrideDelayMs, floorMs, refetchDelayMs, probeMs = 0) {
 		if (paused() || reconnectTimer !== null) return;
 		if (attempt >= maxReconnectAttempts) {
 			exhaustReconnect();
@@ -1805,7 +1991,7 @@ function createConnection(options, urlResolver, authPreflight, retryInternalErro
 			backoffAttempt++;
 			reconnectAttemptReserved = true;
 		}
-		armReconnectTimer(delay);
+		armReconnectTimer(probeMs ? Math.max(0, delay - probeMs) : delay);
 	}
 
 	/** @param {number} delay */

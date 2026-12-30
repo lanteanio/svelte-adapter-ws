@@ -8,6 +8,7 @@
 // createTestServer harness with a scripted fake connection injected into the
 // live connection set, the same shape wire-backpressure-degrade.test.js uses.
 
+import { execFileSync } from 'node:child_process';
 import { describe, it, expect, afterEach } from 'vitest';
 import {
 	encodeSmooth,
@@ -125,6 +126,306 @@ describe('repeat-set field delta (OP_STATE_DELTA_SAME)', () => {
 });
 
 describe('batched update frame (OP_UPDATE_BATCH)', () => {
+	it('reuses field lists only for the same rows of a complete group', () => {
+		const enc = new SmoothEncodeDict(fixedTime(1000));
+		const other = new SmoothEncodeDict(fixedTime(1000));
+		const dec = new SmoothDecodeDict();
+		const states = (n, hp = n) => ['a', 'b'].map((key, i) => ({
+			key, data: { x: n + i, y: n * 2, hp }
+		}));
+		const frame = (updates, dict) => encodeSmooth('update-batch', { updates }, dict);
+		for (let n = 1; n <= 3; n++) {
+			const updates = states(n);
+			frame(updates, other);
+			expect(decodeSmooth(frame(updates, enc), dec).data.updates).toEqual(updates);
+		}
+
+		const orders = dec.lastNum;
+		let reads = 0;
+		Object.defineProperty(dec, 'lastNum', { get() { reads++; return orders; } });
+		const updates = states(4);
+		const repeated = frame(updates, enc);
+		expect(repeated[3]).toBe(OP_STATE_DELTA_SAME); // opcode, zero time delta, count, first row
+		expect(decodeSmooth(repeated, dec).data.updates).toEqual(updates);
+		expect(reads).toBe(0);
+		expect(frame(updates, other)).toEqual(repeated);
+
+		// This head changes hp from a number to a literal. Its trailing
+		// byte invalidates the frame after the field lists were resolved.
+		const changed = frame(states(5, 'resting'), other);
+		expect(changed[3]).toBe(OP_STATE_DELTA);
+		expect(decodeSmooth(Uint8Array.of(...changed, 0), dec)).toBeNull();
+		const next = states(5);
+		expect(decodeSmooth(frame(next, enc), dec).data.updates).toEqual(next);
+
+		// If the first row removes b, the cached second row cannot reuse it.
+		const last = [{ key: 'a', remove: true }, states(6)[1]];
+		const valid = frame(last, enc);
+		expect([...valid.subarray(0, 7)]).toEqual([OP_UPDATE_BATCH, 0, 2, 4, 2, OP_STATE_DELTA_SAME, 3]);
+		const duplicate = valid.slice();
+		duplicate[4] = valid[6];
+		expect(decodeSmooth(duplicate, dec)).toBeNull();
+		expect(decodeSmooth(valid, dec).data.updates).toEqual(last);
+	});
+
+	it('keeps the previous stream order after a rejected field change', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const other = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const frame = (source, n, hp) => encodeSmooth('update-batch', {
+			updates: ['a', 'b'].map(key => ({ key, data: { x: n, y: n * 2, hp } }))
+		}, source);
+		for (let n = 1; n <= 3; n++) {
+			const bytes = frame(encoder, n, 100);
+			expect(frame(other, n, 100)).toEqual(bytes);
+			expect(decodeSmooth(bytes, dict)).not.toBeNull();
+		}
+		const changed = frame(other, 4, 99);
+		expect([...changed.subarray(3, 9)]).toEqual([OP_STATE_DELTA, 2, 3, 2, 3, 4]);
+		expect(decodeSmooth(Uint8Array.of(...changed, 0), dict)).toBeNull();
+		// 4,096 references to x without enough values to finish the group.
+		const repeated = Uint8Array.of(...changed.subarray(0, 5), 0x80, 0x20, ...new Uint8Array(4096).fill(2), ...changed.subarray(9));
+		expect(decodeSmooth(repeated, dict)).toBeNull();
+
+		let reads = 0;
+		Object.defineProperty(dict.slots.get('a'), 'get', { get() { reads++; return Map.prototype.get; } });
+		const next = frame(encoder, 4, 100);
+		expect(next[3]).toBe(OP_STATE_DELTA_SAME);
+		expect(decodeSmooth(next, dict).data.updates[0].data).toEqual({ x: 4, y: 8, hp: 100 });
+		expect(reads).toBe(0);
+	});
+
+	it('reuses the stream order after an existing field starts changing again', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const read = (n, hp) => {
+			const updates = ['a', 'b'].map(key => ({ key, data: { x: n, y: n * 2, hp } }));
+			const bytes = encodeSmooth('update-batch', { updates }, encoder);
+			expect(decodeSmooth(bytes, dict).data.updates).toEqual(updates);
+			return bytes[3]; // After opcode, zero time delta and count.
+		};
+		for (let n = 1; n <= 3; n++) read(n, 100);
+		const streams = dict.slots.get('a');
+		let reads = 0;
+		Object.defineProperty(streams, 'get', { get() { reads++; return Map.prototype.get; } });
+		expect(read(4, 99)).toBe(OP_STATE_DELTA);
+		expect(reads).toBeGreaterThan(0);
+		reads = 0;
+		// The numeric head is complete. Its next repeat can use the row
+		// directly, without looking up the entity's field names again.
+		const orders = dict.lastNum;
+		let lookups = 0;
+		Object.defineProperty(dict, 'lastNum', { get() { lookups++; return orders; } });
+		expect(read(5, 98)).toBe(OP_STATE_DELTA_SAME);
+		expect(reads).toBe(0);
+		expect(lookups).toBe(0);
+	});
+
+	it('repeats a changed numeric order in one row while the other row changes its order', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const read = (x, a, b) => {
+			const updates = [
+				{ key: 'a', data: { x, y: 1, hp: a } },
+				{ key: 'b', data: { x, y: 2, hp: b } }
+			];
+			const bytes = encodeSmooth('update-batch', { updates }, encoder);
+			expect(decodeSmooth(bytes, dict).data.updates).toEqual(updates);
+			return bytes;
+		};
+		read(1, 100, 100);
+		read(2, 100, 100);
+		read(3, 99, 100);
+		// The second head changes as the first repeats its new x, hp order.
+		const changed = read(4, 98, 99);
+		expect([...changed.subarray(3, 7)]).toEqual([OP_STATE_DELTA_SAME, 2, OP_STATE_DELTA, 3]);
+		expect(dict.lastNum.get('a')).toEqual(['x', 'hp']);
+		expect(dict.lastNum.get('b')).toEqual(['x', 'hp']);
+		read(5, 98, 98);
+		read(6, 98, 97);
+	});
+
+	it('rolls back a broken repeat immediately after the numeric order changes', () => {
+		let stamp = 1000;
+		const encoder = new SmoothEncodeDict(() => stamp += 16);
+		const dict = new SmoothDecodeDict();
+		const frame = (n, hp) => {
+			const updates = ['a', 'b'].map(key => ({ key, data: { x: n, y: n * 2, hp } }));
+			return encodeSmooth('update-batch', { updates }, encoder);
+		};
+		for (let n = 1; n <= 3; n++) expect(decodeSmooth(frame(n, 100), dict)).not.toBeNull();
+		const changed = frame(4, 99);
+		expect(changed[3]).toBe(OP_STATE_DELTA);
+		expect(decodeSmooth(changed, dict).t).toBe(1064);
+		const slot = dict.slots.get('a').get('hp');
+		const before = { ...slot };
+		const repeat = frame(5, 98);
+		expect(repeat[3]).toBe(OP_STATE_DELTA_SAME);
+		for (const bad of [repeat.subarray(0, -1), Uint8Array.of(...repeat, 0)]) {
+			expect(decodeSmooth(bad, dict)).toBeNull();
+			expect(dict.lastT).toBe(1064);
+			expect(dict.slots.get('a').get('hp')).toBe(slot);
+			expect(slot).toEqual(before);
+			expect(dict.baseline.get('b')).toEqual({ x: 4, y: 8, hp: 99 });
+		}
+		const next = decodeSmooth(repeat, dict);
+		expect(next.t).toBe(1080);
+		expect(next.data.updates).toEqual(['a', 'b'].map(key => ({ key, data: { x: 5, y: 10, hp: 98 } })));
+	});
+
+	it('rejects a repeat after a valid group clears its numeric order', () => {
+		const encoder = new SmoothEncodeDict(fixedTime(1000));
+		const dict = new SmoothDecodeDict();
+		const updates = ['a', 'b'].map(key => ({ key, data: { x: 1, y: 2, hp: 100 } }));
+		expect(decodeSmooth(encodeSmooth('update-batch', { updates }, encoder), dict).data.updates).toEqual(updates);
+		// At the next tick both heads have zero numbers, literals and removals.
+		const empty = Uint8Array.of(OP_UPDATE_BATCH, 16, 2, OP_STATE_DELTA, 2, 0, 0, 0, OP_STATE_DELTA, 3, 0, 0, 0);
+		expect(decodeSmooth(empty, dict).data.updates).toEqual(updates);
+		expect(dict.lastNum.get('a')).toEqual([]);
+		const repeat = Uint8Array.of(OP_UPDATE_BATCH, 16, 2, OP_STATE_DELTA_SAME, 2, OP_STATE_DELTA_SAME, 3);
+		expect(decodeSmooth(repeat, dict)).toBeNull();
+		expect(dict.lastT).toBe(1016);
+	});
+
+	it.each([false, true])('reuses live streams and releases rejected ones (known field name = %s)', (known) => {
+		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
+		const script = `
+			import assert from 'node:assert/strict';
+			import { queryObjects } from 'node:v8';
+			import { encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict } from ${JSON.stringify(codec)};
+
+			let stamp = 0;
+			const encoder = new SmoothEncodeDict(() => ++stamp);
+			const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
+			const rows = n => ['a', 'b'].map((key, i) => ({ key, data: { x: n + i, y: n * 2, hp: 100 } }));
+			const frames = [1, 2, 3].map(n => {
+				const updates = rows(n);
+				if (${known}) updates[1].data.shared = n;
+				return frame(updates);
+			});
+			const changed = rows(4);
+			changed[0].data.shared = 10;
+			changed[1].data.shared = 11;
+			const bytes = frame(changed);
+			const dict = new SmoothDecodeDict();
+			// Warm the reader's reusable snapshots with an equally large valid frame.
+			const warm = new SmoothDecodeDict();
+			for (const f of frames) {
+				assert.ok(decodeSmooth(f, dict));
+				assert.ok(decodeSmooth(f, warm));
+			}
+			assert.deepEqual(decodeSmooth(bytes, warm).data.updates, changed);
+			const x = dict.slots.get('a').get('x');
+			const before = { ...x };
+			const names = new Map(dict.fields.byId);
+			const count = () => queryObjects(x.constructor, { format: 'count' });
+			const live = count();
+			for (const bad of [bytes.subarray(0, -1), Uint8Array.of(...bytes, 0)]) {
+				assert.equal(decodeSmooth(bad, dict), null);
+				assert.deepEqual(dict.fields.byId, names);
+				assert.equal(dict.slots.get('a').has('shared'), false);
+				assert.equal(dict.slots.get('a').get('x'), x);
+				assert.deepEqual({ ...x }, before);
+			}
+			assert.equal(count(), live);
+			assert.deepEqual(decodeSmooth(bytes, dict).data.updates, changed);
+			assert.equal(dict.slots.get('a').get('x'), x);
+			assert.equal(count(), live + ${known ? 1 : 2});
+			assert.equal(warm.slots.get('b').has('shared'), true);
+		`;
+		execFileSync(process.execPath, ['--input-type=module', '--eval', script], { windowsHide: true, stdio: 'pipe' });
+	});
+
+	it('releases the field order after removal even while the old streams are held', () => {
+		const codec = new URL('../src/plugins/smooth/codec.js', import.meta.url).href;
+		const script = `
+			import assert from 'node:assert/strict';
+			import { encodeSmooth, decodeSmooth, SmoothEncodeDict, SmoothDecodeDict } from ${JSON.stringify(codec)};
+
+			function remove(kind) {
+				let stamp = 0;
+				const replacement = kind === 'replacement' || kind === 'early';
+				const multiple = kind === 'multiple';
+				const limit = kind === 'general' || multiple ? 4 : replacement || kind === 'eviction' ? 3 : undefined;
+				const encoder = new SmoothEncodeDict(() => ++stamp, limit);
+				const dict = new SmoothDecodeDict(limit);
+				const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
+				const point = (key, n) => ({ key, data: { x: n, y: n + 1, hp: 100 } });
+				for (let i = 0; i < 4; i++) {
+					const updates = [point('a', i), point('b', i)];
+					if (limit) updates.push(point('c', i));
+					if (limit === 4) updates.push(point('d', i));
+					assert.deepEqual(decodeSmooth(frame(updates), dict).data.updates, updates);
+				}
+				const streams = dict.slots.get('a');
+				const fields = new WeakRef(dict.lastNum.get('a'));
+				const x = dict.slots.get('b').get('x');
+				let updates = [{ key: 'a', remove: true }, point('b', 4)];
+				if (kind === 'new field') updates[1].data.brandNew = 1;
+				if (multiple) updates = ['b', 'd', 'e', 'f'].map(key => point(key, 4));
+				// The plain state at E makes this group use the general reader.
+				if (kind === 'general') updates = [{ key: 'a', remove: true }, { key: 'e', data: [4] }, point('f', 4), point('d', 4)];
+				if (kind === 'replacement') updates = ['b', 'c', 'd'].map(key => point(key, 4));
+				if (kind === 'early') updates = ['b', 'd', 'c'].map(key => point(key, 4));
+				const single = kind === 'single' || kind === 'eviction';
+				const data = single ? { key: kind === 'eviction' ? 'd' : 'a' } : { updates };
+				const bytes = single ? encodeSmooth('remove', data, encoder) : frame(updates);
+				assert.equal(decodeSmooth(bytes.subarray(0, -1), dict), null);
+				assert.equal(decodeSmooth(Uint8Array.of(...bytes, 0), dict), null);
+				assert.equal(dict.slots.get('a'), streams);
+				assert.equal(dict.lastNum.get('a'), fields.deref());
+				assert.equal(dict.slots.get('b').get('x'), x);
+				if (limit) assert.deepEqual([...dict.byId.values()], ['a', 'b', 'c', 'd'].slice(0, limit));
+				assert.deepEqual(decodeSmooth(bytes, dict).data, data);
+				if (kind === 'general') {
+					assert.equal(dict.byId.get(1), 'e');
+					assert.equal(dict.byId.get(2), 'f');
+					assert.equal(dict.slots.has('b'), false);
+				}
+				if (multiple || replacement) {
+					assert.equal(dict.byId.get(0), multiple ? 'e' : 'd');
+					if (multiple) assert.equal(dict.byId.get(2), 'f');
+					assert.equal(dict.slots.get('b').get('x'), x);
+					const next = (multiple ? ['b', 'd', 'e', 'f'] : ['b', 'c', 'd']).map(key => point(key, 5));
+					assert.deepEqual(decodeSmooth(frame(next), dict).data.updates, next);
+				}
+				assert.equal(dict.lastNum.has('a'), false);
+				assert.equal(dict.slots.has('a'), false);
+				return { kind, streams, fields };
+			}
+
+			const held = ['group', 'new field', 'general', 'single', 'eviction', 'replacement', 'early', 'multiple'].map(remove);
+			await new Promise(setImmediate);
+			global.gc();
+			assert.deepEqual(held.filter(row => row.fields.deref()).map(row => row.kind), []);
+			for (const { streams } of held) assert.ok(streams.has('x'));
+		`;
+		execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '--eval', script], { windowsHide: true });
+	});
+
+	it('resolves a later reference to the new owner of a reassigned ID', () => {
+		let stamp = 0;
+		const encoder = new SmoothEncodeDict(() => ++stamp, 3);
+		const dict = new SmoothDecodeDict(3);
+		const point = (key, n) => ({ key, data: { x: n, y: n + 1, hp: 100 } });
+		const frame = updates => encodeSmooth('update-batch', { updates }, encoder);
+		for (let i = 0; i < 4; i++) {
+			const updates = ['a', 'b', 'c'].map(key => point(key, i));
+			expect(decodeSmooth(frame(updates), dict).data.updates).toEqual(updates);
+		}
+		const rows = [point('b', 4), point('d', 4), { key: 'c', remove: true }];
+		const bytes = frame(rows);
+		// D takes ID zero. Point the final removal at that ID instead of C.
+		expect([...bytes.subarray(5, 10)]).toEqual([OP_STATE_DELTA, 0, 0, 1, 100]);
+		expect([...bytes.subarray(16, 18)]).toEqual([4, 4]);
+		bytes[17] = 2;
+		expect(decodeSmooth(bytes, dict).data.updates).toEqual([rows[0], rows[1], { key: 'd', remove: true }]);
+		expect(dict.byId.get(0)).toBe('d');
+		expect(dict.slots.has('a')).toBe(false);
+		expect(dict.slots.has('d')).toBe(false);
+		expect(dict.slots.has('c')).toBe(true);
+	});
+
 	it('mixed sub-forms round-trip in one frame sharing one stamp', () => {
 		const enc = new SmoothEncodeDict(scriptedTime([1000, 1016]));
 		const dec = new SmoothDecodeDict();

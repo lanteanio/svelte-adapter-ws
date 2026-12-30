@@ -124,6 +124,20 @@ with `trackedSubscribe` gets the same with
 object when the channel alone was the reason, so pass a new object with every call,
 and do not keep the connection on the channel any longer then.
 
+For automatic delivery, a presence tracker uses one timer to publish pending
+changes across its topics. The first change to start that timer supplies the
+platform and async context for the entire flush. A leave after a reconnect
+grace period starts in the context of the close. If another member's join has
+already started the timer, the leave goes out with that join in the join's
+context, even for a different topic. Use the keys in `joins` and `leaves` to
+identify the members who changed. The request trace identifies the flush.
+Calling `flushDiffs()` yourself publishes pending changes in the caller's
+context through the tracker's first platform.
+
+`presence.update` strips the names the server reserves and credential-shaped
+ones. The shared default denylist refuses field names longer than 64 UTF-16
+code units before the memo looks them up or the matcher scans them.
+
 A `presence-snapshot` request names the base topic in 1 to 256 UTF-16 code
 units. Longer or malformed names and names starting with `__` are ignored
 before they use a token or a queue slot.
@@ -461,9 +475,32 @@ and browser assets together. Smooth and CellSnap keep schema 1 as their
 capability version, so a client from another version can decode a position
 incorrectly even when the capability name matches.
 
-Smooth applies a binary update only after reading the complete frame. A
-truncated value, a nonfinite coordinate, extra bytes or nonzero padding
-leave the previous state and field dictionaries unchanged.
+A Smooth group can include new entities, removals and plain positions
+alongside field changes. When an entity introduces a field, other entities
+in the group can use its name immediately. The client can reuse existing
+numeric streams and applies the group only after reading the complete frame.
+A truncated value, a nonfinite coordinate, extra bytes or nonzero padding
+leave the previous state and field dictionaries unchanged. The decoder
+discards new streams from a rejected group even when another entity
+already uses the same field name.
+The decoder reuses the field order when a known entity sends the same
+fields in the same row of consecutive groups. When a field starts changing
+again, the decoder can reuse the new order on the very next update.
+For example, a moving entity may send `x` and `y` every tick and add
+`hp` for two ticks. The second of those ticks can repeat all three
+fields. A repeat needs a nonempty numeric field list.
+A rejected change leaves the clock, the previous order and the stream
+values available for the next group.
+A removal in a group or a standalone frame clears the cached order only
+after the full frame passes these checks. Reassigning the entity's ID
+also clears the order. Several new entities can take the IDs of entities
+absent from the group. The client can keep the other streams in place
+even if more rows follow. When a removal left an ID without a state,
+the decoder checks that the new state still fits. Inline keys can occupy
+space without taking an ID.
+If a later row refers to a reassigned ID, the decoder resolves it against
+the new assignment. If a displaced entity returns, its first update
+supplies a fresh set of fields.
 
 - Pass `encodeBinary(state)` to `createSmoothWireCodec` or
   `createCellWireCodec` and `decodeBinary(bytes)` to `createSmoothChannel`
@@ -764,6 +801,13 @@ cards.onChange((keys) => render(keys));
 cards.set("c1", { title: "hello" }); // optimistic until the first sync
 ```
 
+When you overwrite one map key many times in a transaction, the final value
+can be small even if merging its earlier values takes substantial temporary
+memory. This is most visible with `gc: false` on a plain `Y.Doc`. The client
+channel groups long runs of deleted items before Yjs merges the remaining
+groups. If only the last value matters, set it once. Splitting work into
+batches also changes which intermediate values observers can see.
+
 Edits before the first sync or while disconnected appear locally right away.
 A writable sync uploads them. If the server grants read-only access, the
 channel keeps the local view until it receives a complete server snapshot,
@@ -837,7 +881,7 @@ The hooks receive the context they run in: `store(topic, bytes, { signal, deadli
 - **Many inserts at one place:** Yjs compares a new item with every item between its anchors. A client update gets 16,384 of these comparisons (64 times `maxSamePositionInserts`, default `256`, `Infinity` for no limit), and as many again for items whose place does not follow from the one their writer put there just before. Past the first 16,384, all items of the update get the neighbours at their place as anchors, so that neither the server nor a connected browser has to compare them again while the document stays open. Whoever opens it from its bytes starts anew, see [documents that take long to build](#documents-that-take-long-to-build). An item whose place is not found even so goes directly next to its own anchor, for example a single entry at a place where others added 17,000. If only parked items an update releases cost that much, the update itself stays as it is. Nothing is refused, and the cost of placing an update's items grows with its size, not with the document. The editor that sent a changed update keeps the anchors it chose. It can then show another order than everybody else, at once if a place was not found and otherwise for what somebody else added there meanwhile and sends later. Sending it the `bytes` does not change that, loading the document again does.
 - **Updates that arrive out of order:** what refers to content the document does not have yet waits. Once an update fills the gap, the structs it releases go out with it, so a viewer who joined in between gets them too. A long row of structs that wait for each other takes Yjs seconds with every character of the client at its end. The authority therefore keeps them away from its own Yjs, and at most 1,024 structs may wait in a document. An update that has to wait past that is refused with `UPDATE_TOO_COMPLEX`, and what it deletes stays. Deletes for clocks a client has not reached yet wait in the same way, and only about as many may wait as a later edit could afford to have cut (around a thousand by default), so one client cannot pre-place deletes that make another's next edit too complex to apply; a client update past that count is refused with `UPDATE_TOO_COMPLEX` as well. Ask the editor to sync then: its next upload has what was missing. If some of the content in an update fits, that content and the deletes are applied, and the rest is left out until the editor syncs again. Updates with `{ source: 'cluster' }` and stored documents keep more, but past 4,096 `diff()` with a state vector leaves them out until they fit. Without one it returns the whole document, for a store. Send the `bytes` to the sender as well when they are not the ones it sent. Something its update released can have been dropped, and what it adds beside that later would be missing for everybody else. Another client can have parked structs under the ids the sender uses next, and what it types under those is a `DUPLICATE` until its Yjs hears of them and takes a new client id.
 - **Deletes over a long list:** when a transaction ends, Yjs merges what it deleted piece by piece and moves everything behind each piece, seconds for a list of a hundred thousand items that was built in small pieces. When more than 1,024 items are to be merged, the authority and the client channel do it in one pass, after observers, undo managers and editor bindings have read the deleted content. Reading `doc.gc` in a `beforeTransaction` callback during format cleanup does not discard the deleted text. The document is the same as with plain Yjs. A `Y.Doc` of your own does not have this.
-- **Persistence loads and diffs:** `persist.load` snapshots are validated against `maxDocumentBytes` (both raw length and post-load retained+pending size) and structural integrity before loading; rejected loads leave the topic unloaded and reject `acquire()` with `CrdtAuthorityError` (`code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE'`, optional `limit`/`actual`). `diff(topic, stateVector)` bounds and validates `stateVector` and falls back to the canonical full state whenever a differential update would exceed full state or `maxDocumentBytes`. An empty state vector asks for the whole document, so the authority can send the same bytes it used to check the size. Detect this capability via `features.documentBudget`.
+- **Persistence loads and diffs:** `persist.load` snapshots are validated against `maxDocumentBytes` (both raw length and post-load retained+pending size) and structural integrity before loading; rejected loads leave the topic unloaded and reject `acquire()` with `CrdtAuthorityError` (`code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE'`, optional `limit`/`actual`). `diff(topic, stateVector)` bounds and validates `stateVector` and falls back to the canonical full state whenever a differential update would exceed full state or `maxDocumentBytes`. For a small update, the authority can skip encoding the full document when the number of stored Yjs structs already proves the update fits. An empty state vector asks for the whole document, so the authority can send the same bytes it used to check the size. Detect this capability via `features.documentBudget`.
 
 ### Documents that take long to build
 
@@ -877,6 +921,32 @@ another sample or attaching `onFrame` in pull mode still throws.
 After a manual `resync()` or a prediction overflow the channel rebuilds from the
 server's reply and drops entities missing from it, even when the page is hidden
 and shown before the reply arrives.
+
+Each reply replaces the roster: earlier updates and removals yield to it, while
+later ones remain, including a cell-batch removal of a peer first named by the
+reply. This also holds when the socket delivers the reply and later frames in one
+read or `sync()` awaits an RPC wrapper. Return the reply object from the client's
+event to `transport.sync()` directly or by a shallow copy so that order can be
+retained. If you also copy the `states` array, keep its row objects and the
+reply's topic, caller, timestamp and acknowledgement fields.
+
+Keep the original `states` array, or the original reply object if it omits
+`states`, when channels share an answer, headers repeat, replies can arrive after
+a timeout, or application events look like sync replies. An empty copy has no row
+to identify it. The client cannot distinguish identical headers, and it keeps a
+limited set of headers based on how many syncs overlap. A delayed copy can
+therefore lose its place when other channels keep syncing.
+
+If `wire.state.unpack` calls `resync()` while the channel is restoring a roster
+after refocus, the channel stops decoding that reply. The replacement request
+keeps its own incoming updates, even if the decoder throws. Calling `destroy()`
+from the decoder also releases the topic subscription, including during the first
+replay of a cached update.
+
+A new roster clears earlier cell placements. Until a valid cell update places a
+peer again, a removal from any cell can remove that peer. A later placement
+protects it from removals sent to its previous cell. An update on the base topic
+changes state without changing the placement.
 
 ## Smooth local placements
 
