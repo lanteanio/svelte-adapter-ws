@@ -146,6 +146,35 @@ it('links both package introductions to runnable HTTP adapter examples', () => {
 	}
 });
 
+it('keeps examples in packed type comments independent of svelte-realtime', () => {
+	const src = join(installed, 'src');
+	const hooks = new Set();
+	const problems = [];
+	for (const file of readdirSync(src, { recursive: true })) {
+		if (!file.endsWith('.d.ts')) continue;
+		const source = readFileSync(join(src, file), 'utf8');
+		for (const comment of source.matchAll(/\/\*\*[\s\S]*?\*\//g)) {
+			const body = comment[0].slice(3, -2).replace(/^[ \t]*\* ?/gm, '');
+			const hook = file === 'index.d.ts' && source.slice(comment.index + comment[0].length).match(/^\s*(init|shutdown)\?:/);
+			for (const token of markdown.parse(body, {})) {
+				if (token.type !== 'fence' || !/^(?:js|javascript|mjs|ts|typescript|svelte)\b/i.test(token.info.trim())) continue;
+				if (hook) {
+					hooks.add(hook[1]);
+					if (hook[1] === 'init') expect(body).toContain('`realtime()`');
+				}
+				// Excerpts need not parse as complete modules. Scan only their imports.
+				for (const { fileName } of ts.preProcessFile(token.content, true, true).importedFiles) {
+					if (fileName !== 'svelte-realtime' && !fileName.startsWith('svelte-realtime/')) continue;
+					const line = source.slice(0, comment.index).split('\n').length + token.map[0];
+					problems.push(file + ':' + line + ' imports ' + fileName);
+				}
+			}
+		}
+	}
+	expect(hooks).toEqual(new Set(['init', 'shutdown']));
+	expect(problems).toEqual([]);
+});
+
 it('compiles README and guide examples and executes modules against the packed adapter', () => {
 	const files = [];
 	const modules = [];

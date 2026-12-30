@@ -61,10 +61,10 @@ function leadExports() {
 // The root re-exports a native interface. The reference checkout needs no
 // install, so keep the public socket declaration for its pinned dependency
 // here. The facade names RecognizedString as SocketPayload, takes string
-// topics for subscribe and publish and defaults UserData to unknown.
+// topics for subscribe and publish and requires the same user data argument.
 const socketDeclaration = `
 type SocketPayload = string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
-export interface WebSocket<UserData = unknown> {
+export interface WebSocket<UserData> {
 	send(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
 	getBufferedAmount(): number;
 	end(code?: number, message?: SocketPayload): void;

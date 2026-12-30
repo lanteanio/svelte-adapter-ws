@@ -14,6 +14,10 @@ out compute workers that boot the app without a socket, crashed workers
 respawn into their slot under a backoff budget, and one SIGTERM drains the
 whole fleet through the ordinary readiness-flip/hook/drain sequence.
 
+The relay keeps its pending `setImmediate` referenced. An otherwise idle
+worker can flush events published by a timer or an immediate callback
+without waiting for more traffic.
+
 The shared-memory relay sends each wire publish value once in its JSON
 envelope. Each receiving worker reads the value from that envelope for
 its own codecs. The primary forwards complete frames in order to each

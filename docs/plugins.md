@@ -271,6 +271,18 @@ cursors.publish(platform, "cursors", "moved", { id, x, y }, { seq: false });
 
 Each worker also has a timer of its own.
 
+## Waiting for a lock
+
+Use `locks.withLock(key, work, { maxWaitMs })` to limit how long you wait for
+the lock. Leave `maxWaitMs` out to wait without a time limit. Use a finite
+number from 0 to 2147483647 milliseconds (about 24 days).
+An invalid value, including `Infinity` or a numeric string, rejects the promise
+before `work` runs, even if the lock is free.
+
+If the wait expires, the promise rejects with `code: 'LOCK_TIMEOUT'`. The timer
+does not limit how long `work` can run. If `maxWaitersPerKey` callers (default
+1000) already wait for the key, the next caller gets `LOCK_QUEUE_FULL` instead.
+
 ## Rate limiter bans
 
 `limiter.ban(key, duration?)` leaves the window alone: afterwards a running
@@ -395,13 +407,37 @@ also recognize each other's errors with `instanceof WebhookCircuitOpenError`.
 
 ## Webhook limits
 
-`maxRedirects` takes an integer of 0 or more (default 5). `retry` takes `attempts` (an
-integer of 1 or more, default 3), `initialDelayMs` (100), `maxDelayMs` (5000) and
-`backoffMultiplier` (2), each 0 or more. Text that is a number, such as `'0'` from an
-environment variable, counts as that number. With any other value nothing is sent and
-the outcome is `ok: false` with `attempts: 0` and an error that names the option. Empty
-text and a `retry` that is no object are such values: use `retry: { attempts: 1 }` for a
-single request.
+`timeoutMs` limits one HTTP attempt. `callbackTimeoutMs` limits each call to
+`transform`, `url`, `validateUrl`, `resolve` or `idempotencyKey`. Both default to
+10000 milliseconds and take values from 1 to 2147483647 inclusive. Neither
+accepts `Infinity`.
+
+`maxRedirects` takes an integer of 0 or more (default 5). The `retry` object
+sets the limits for each URL, including each redirect target.
+
+| Option | Accepted values | Default |
+| --- | --- | --- |
+| `retry.attempts` | Integer of 1 or more, including the first attempt | 3 |
+| `retry.initialDelayMs` | 0 or more milliseconds | 100 |
+| `retry.maxDelayMs` | 0 or more milliseconds | 5000 |
+| `retry.backoffMultiplier` | 0 or more | 2 |
+
+Use `retry: { attempts: 1 }` to disable retries and `maxRedirects: 0` to
+disable redirects. The two delays and the multiplier also accept `Infinity`.
+A `maxDelayMs` below 1 sets a ceiling of 1 ms. Even if you set a higher
+ceiling, no retry timer exceeds 2147483647 ms.
+
+For these limits, numeric text such as `'0'` from an environment variable
+counts as a number. A missing value or `null` selects the default. With an
+invalid limit, such as empty text or `retry: false`, `deliverWebhook` sends
+nothing and returns `{ ok: false, attempts: 0, err }`. The error names the option.
+
+By default, `deliverWebhook` generates a stable `idempotency-key` header.
+An `idempotencyKey` callback can return `null` or `undefined` to omit it, or
+a string of at most 256 characters. Only tab, printable ASCII (`U+0020` to
+`U+007E`) and `U+0080` to `U+00FF` in Latin-1 are allowed. Hash or encode
+other text before returning it. An invalid key gives the same zero-attempt
+result without counting as an endpoint failure.
 
 ## Webhook URL checks
 
@@ -800,7 +836,7 @@ The hooks receive the context they run in: `store(topic, bytes, { signal, deadli
 - **Map deletes after undo:** an undo can restore several values of one map key as a single item. A map shows the last one, so the others go out as deleted. A later delete can include the preceding deleted values so editors that kept them together can remove the whole item. Broadcast the `bytes` of an applied result, even when they differ from the input. The next stored snapshot includes the resulting state.
 - **Many inserts at one place:** Yjs compares a new item with every item between its anchors. A client update gets 16,384 of these comparisons (64 times `maxSamePositionInserts`, default `256`, `Infinity` for no limit), and as many again for items whose place does not follow from the one their writer put there just before. Past the first 16,384, all items of the update get the neighbours at their place as anchors, so that neither the server nor a connected browser has to compare them again while the document stays open. Whoever opens it from its bytes starts anew, see [documents that take long to build](#documents-that-take-long-to-build). An item whose place is not found even so goes directly next to its own anchor, for example a single entry at a place where others added 17,000. If only parked items an update releases cost that much, the update itself stays as it is. Nothing is refused, and the cost of placing an update's items grows with its size, not with the document. The editor that sent a changed update keeps the anchors it chose. It can then show another order than everybody else, at once if a place was not found and otherwise for what somebody else added there meanwhile and sends later. Sending it the `bytes` does not change that, loading the document again does.
 - **Updates that arrive out of order:** what refers to content the document does not have yet waits. Once an update fills the gap, the structs it releases go out with it, so a viewer who joined in between gets them too. A long row of structs that wait for each other takes Yjs seconds with every character of the client at its end. The authority therefore keeps them away from its own Yjs, and at most 1,024 structs may wait in a document. An update that has to wait past that is refused with `UPDATE_TOO_COMPLEX`, and what it deletes stays. Deletes for clocks a client has not reached yet wait in the same way, and only about as many may wait as a later edit could afford to have cut (around a thousand by default), so one client cannot pre-place deletes that make another's next edit too complex to apply; a client update past that count is refused with `UPDATE_TOO_COMPLEX` as well. Ask the editor to sync then: its next upload has what was missing. If some of the content in an update fits, that content and the deletes are applied, and the rest is left out until the editor syncs again. Updates with `{ source: 'cluster' }` and stored documents keep more, but past 4,096 `diff()` with a state vector leaves them out until they fit. Without one it returns the whole document, for a store. Send the `bytes` to the sender as well when they are not the ones it sent. Something its update released can have been dropped, and what it adds beside that later would be missing for everybody else. Another client can have parked structs under the ids the sender uses next, and what it types under those is a `DUPLICATE` until its Yjs hears of them and takes a new client id.
-- **Deletes over a long list:** when a transaction ends, Yjs merges what it deleted piece by piece and moves everything behind each piece, seconds for a list of a hundred thousand items that was built in small pieces. When more than 1,024 items are to be merged, the authority and the client channel do it in one pass, after observers, undo managers and editor bindings have read the deleted content. The document is the same as with plain Yjs. A `Y.Doc` of your own does not have this.
+- **Deletes over a long list:** when a transaction ends, Yjs merges what it deleted piece by piece and moves everything behind each piece, seconds for a list of a hundred thousand items that was built in small pieces. When more than 1,024 items are to be merged, the authority and the client channel do it in one pass, after observers, undo managers and editor bindings have read the deleted content. Reading `doc.gc` in a `beforeTransaction` callback during format cleanup does not discard the deleted text. The document is the same as with plain Yjs. A `Y.Doc` of your own does not have this.
 - **Persistence loads and diffs:** `persist.load` snapshots are validated against `maxDocumentBytes` (both raw length and post-load retained+pending size) and structural integrity before loading; rejected loads leave the topic unloaded and reject `acquire()` with `CrdtAuthorityError` (`code: 'DOCUMENT_TOO_LARGE' | 'ROOT_TYPES_LIMIT_EXCEEDED' | 'UPDATE_TOO_COMPLEX' | 'MALFORMED_UPDATE'`, optional `limit`/`actual`). `diff(topic, stateVector)` bounds and validates `stateVector` and falls back to the canonical full state whenever a differential update would exceed full state or `maxDocumentBytes`. An empty state vector asks for the whole document, so the authority can send the same bytes it used to check the size. Detect this capability via `features.documentBudget`.
 
 ### Documents that take long to build

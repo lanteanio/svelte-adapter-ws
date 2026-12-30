@@ -189,9 +189,10 @@ svelte-adapter-ws receives bytes and never sets it.
 
 ## Socket methods on every adapter
 
-The `ws` object of a hook is typed as the whole `WebSocket<UserData>`. Give it a
-type argument in code that other adapters run too. These methods exist on every adapter of
-the family, and `PortableWebSocket<UserData>` is the type that has only them.
+The `ws` object of a hook is typed as the whole `WebSocket<UserData>`. All three
+adapters require the type argument. Use `WebSocket<unknown>` if you do not
+read the user data. `PortableWebSocket<UserData>` has only the methods that
+every adapter provides.
 `platform` and the plugins take a socket of either type:
 
 `cork`, `getUserData`, `send`, `publish`, `subscribe`, `unsubscribe`,

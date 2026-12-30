@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Documentation
 
+- The [plugin guide](./docs/plugins.md#waiting-for-a-lock) explains lock wait
+  limits and which [webhook settings](./docs/plugins.md#webhook-limits) stop
+  delivery before the first request.
+- The `init` example explains how to use the lifecycle hooks returned by
+  `realtime()` in an app with svelte-realtime.
 - The README and the migration guide install the current release on SvelteKit 2 and 3.
 - The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
   and that the page knows the numbers of `ctx.rng` in advance.
@@ -98,8 +103,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   when it was deleted, which costs the square of its length - seconds for a list of a
   hundred thousand items. Such a delete is now merged in one pass over the list, also when
   it deletes a container with the list in it, when the user of the page made it, or when a
-  sync brings it. A `Y.Doc` of your own, filled with `applySyncAnswer`, still merges the way
-  Yjs does.
+  sync brings it. Reading `doc.gc` during format cleanup leaves the deleted text available
+  to other observers. A `Y.Doc` of your own, filled with `applySyncAnswer`, still merges
+  the way Yjs does.
   See [deletes over a long list](./docs/plugins.md#byte-budgets-and-atomic-admission).
 - A client that may write to a CRDT document could keep a worker busy for seconds with
   edits to one map key, and again whenever the document was opened. That work now counts
@@ -527,6 +533,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server type `WebSocket` now requires its user data type argument, as it
+  does on the other adapters. Use `WebSocket<unknown>` in place of a bare
+  `WebSocket`, or supply the type your upgrade hook returns.
 - The server logs once per process that a connection has reached `maxTopicsPerConnection`
   (100) of the presence plugin. It gets the messages of further topics, but nobody sees it
   in their rosters.
@@ -1283,8 +1292,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - With several workers, `publishBatched` no longer overtakes a `publish`,
   `batch` or `relayCoalesced` made before it. Clients on the other workers kept
   the older value.
-- Events published from a timer or an immediate leave for the other workers at
-  once. On a quiet worker they waited up to a second for the next timer.
+- The relay keeps its `setImmediate` referenced so a quiet worker flushes events
+  published from a timer or an immediate callback. Those events used to wait
+  up to a second for the next timer.
 - A custom codec with a `schemaVersion` outside 0 through 127 is refused with a
   `RangeError`. Its frames reached the client decoder as another version, 128
   as 0. [Pick a free number](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/plugins.md#binary-wire-mode-1) for both sides.

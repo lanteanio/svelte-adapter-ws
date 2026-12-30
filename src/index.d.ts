@@ -20,7 +20,7 @@ type SocketPayload = string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView;
  * `maxBackpressure`), and the accessors throw once the socket has closed, so
  * code that reaps dead sockets by catching that throw behaves identically.
  */
-export interface WebSocket<UserData = unknown> {
+export interface WebSocket<UserData> {
 	/** Send one frame. Returns `0` enqueued, `1` sent clean, `2` shed past the ceiling. */
 	send(message: SocketPayload, isBinary?: boolean, compress?: boolean): number;
 	/** Drop the connection abruptly, without a close handshake. */
@@ -2724,6 +2724,9 @@ export interface WebSocketHandler<UserData = unknown> {
 	 *   }, 1000);
 	 * }
 	 * ```
+	 *
+	 * An app with svelte-realtime exports the `init` and `shutdown` that its
+	 * `realtime()` returns, and calls them from its own hook when it needs both.
 	 *
 	 * **`workerData`** is whatever the `websocket.primaryInit` module returned,
 	 * replayed identically to every worker (and every respawn) - the cross-worker

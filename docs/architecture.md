@@ -178,8 +178,12 @@ opening the socket. Custom middleware that checks this header must accept
 the endpoint without an `Origin` header. The endpoint rejects requests
 marked `Sec-Fetch-Site: cross-site` under every origin policy.
 App hooks fire through the same lifecycle as the lead adapter (init
-before readiness, shutdown inside the drain budget). Every `websocket.*`
-option the lead adapter declares is supported here, with the same
+before readiness, shutdown inside the drain budget). With svelte-realtime,
+export the `init` and `shutdown` hooks returned by `realtime()` from
+`src/hooks.ws.js`. If your app also needs its own startup or cleanup, call
+and await the matching hook with the same context from your own hook.
+
+Every `websocket.*` option the lead adapter declares is supported here, with the same
 per-connection caps: 1,000,000 for the large retained-state maps, 65,536 for
 subscriptions per connection (a landed subscription is a topic-registry
 entry as well as a Set entry, so one connection must not be able to hold
