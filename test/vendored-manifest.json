@@ -8261,6 +8261,16 @@
 		"file": "test/gap-notice-old-client-real.test.js"
 	},
 	{
+		"file": "test/vite-watcher-startup.mjs",
+		"adaptations": [
+			{
+				"lead": "'adapter-uws'",
+				"ours": "'adapter-ws'",
+				"all": true
+			}
+		]
+	},
+	{
 		"file": "test/smooth-resync-live-real.test.js"
 	},
 	{

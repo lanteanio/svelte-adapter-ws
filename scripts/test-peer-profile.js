@@ -80,6 +80,14 @@ try {
 	}
 	execFileSync(process.execPath, ['smoke.mjs'], { cwd: app, stdio: 'inherit' });
 	execFileSync(process.execPath, ['smoke.mjs', '--dev'], { cwd: app, stdio: 'inherit' });
+	// The reload hooks for Vite 5 have code of their own. Test the installed copy.
+	if (profile.vite === '5.x') {
+		const tests = join(app, 'node_modules/svelte-adapter-ws/test');
+		for (const file of ['vite-watcher-startup.mjs', 'helpers/free-port.js']) cpSync(join(root, 'test', file), join(tests, file));
+		execFileSync(process.execPath, ['--test', join(tests, 'vite-watcher-startup.mjs')], { cwd: app, stdio: 'inherit', env: {
+			...process.env, EXPECTED_VITE_MAJOR: '5', VITE_WATCHER_ENTRY: pathToFileURL(join(app, 'node_modules/vite/dist/node/index.js')).href
+		} });
+	}
 } finally {
 	rmSync(app, { recursive: true, force: true, maxRetries: 5 });
 }
