@@ -4,6 +4,7 @@
 // connection itself ends after a minute, see slow-client-real.test.js.
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { once } from 'node:events';
 import fs from 'node:fs';
 import net from 'node:net';
 import os from 'node:os';
@@ -12,25 +13,8 @@ import { hasUWS, startRealRuntime } from './helpers/real-runtime.js';
 
 const describeUWS = hasUWS ? describe : describe.skip;
 
-/** Write `count` requests and read nothing. */
-function ask(port, target, count) {
-	const request = `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`;
-	const socket = net.connect({ port, host: '127.0.0.1' });
-	socket.on('error', () => {});
-	socket.on('connect', () => {
-		socket.pause();
-		let left = count;
-		const write = () => {
-			while (left > 0 && !socket.destroyed) {
-				const n = Math.min(left, 500);
-				left -= n;
-				if (!socket.write(request.repeat(n))) { socket.once('drain', write); return; }
-			}
-		};
-		write();
-	});
-	return socket;
-}
+/** Requests that go out at once. From 64 in one turn on, the server can take the client for a flood. */
+const AHEAD = 20;
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -66,9 +50,23 @@ describeUWS('requests of a client that reads no answer', () => {
 		['a page', '/', 100000]
 	])('are not handled ahead of what the socket takes: %s', async (_name, target, requests) => {
 		handled = 0;
-		const socket = ask(server.port, target, requests);
-		let before = -1;
-		while (handled === 0 || handled !== before) { before = handled; await delay(500); }
+		const socket = net.connect({ port: server.port, host: '127.0.0.1' }).pause();
+		await once(socket, 'connect');
+		const request = `GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n`;
+		// Send more once all of it is handled, until the server has not read for a second.
+		for (let sent = 0, since = performance.now(); sent < requests && (performance.now() - since < 1000 || !connection.isPaused());) {
+			if (handled === sent) {
+				socket.write(request.repeat(AHEAD));
+				sent += AHEAD;
+				since = performance.now();
+			}
+			await new Promise((resolve) => setImmediate(resolve));
+		}
+		const before = handled;
+		socket.write(request.repeat(5000));
+		await delay(500);
+		expect(connection.destroyed).toBe(false);
+		expect(handled).toBe(before);
 		expect(handled).toBeLessThan(requests);
 		expect(connection.writableLength).toBeLessThan(1024 * 1024);
 		expect(connection.isPaused()).toBe(true);
