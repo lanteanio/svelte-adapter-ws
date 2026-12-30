@@ -7,30 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Documentation
-
-- The [plugin guide](./docs/plugins.md#waiting-for-a-lock) explains lock wait
-  limits and which [webhook settings](./docs/plugins.md#webhook-limits) stop
-  delivery before the first request.
-- The `init` example explains how to use the lifecycle hooks returned by
-  `realtime()` in an app with svelte-realtime.
-- The README and the migration guide install the current release on SvelteKit 2 and 3.
-- The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
-  and that the page knows the numbers of `ctx.rng` in advance.
-- The [smooth authority guide](./docs/smooth-authority.md) explains how the first
-  frame after a pause can show motion past a stop while the last repeated position
-  awaits delivery.
-- The [plugin guide](./docs/plugins.md#presence-and-cursor-snapshots) says in
-  which request a presence diff goes out when several changes share a timer.
-- The types and the [development lifecycle](./docs/development-lifecycle.md) say what
-  `platform.unsubscribe` does after a socket has closed.
-- The [proxy guide](./docs/proxies.md) has complete configurations for nginx,
-  Caddy, Apache, HAProxy and Traefik. `npm run test:proxies` checks them.
-- Clarified which protocol bindings and close behavior apply to the server.
-  The delivery test vectors are reusable by any compatible adapter.
-- The [client guide](./docs/client.md#page-suspension-and-reconnects) explains
-  when Back or Forward can reload the page in Firefox and how to detect a
-  cache restore.
+The version number is now the one of svelte-adapter-uws, so 0.6.0 follows 0.0.1.
+The changes under 0.0.2-next.0 further down are part of this release. That version
+was never on npm by itself. If you come from 0.0.1, start with its
+[upgrade highlights](#upgrade-highlights) and the
+[migration guide](./MIGRATION.md#from-001).
 
 ### Security
 
@@ -1794,6 +1775,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It stayed open for some seconds.
 - A second `SIGTERM` or `SIGINT` closes the open connections before the process ends. On
   Windows a client that had not read its answer yet lost it and got `ECONNRESET`.
+
+### Documentation
+
+- The [plugin guide](./docs/plugins.md#waiting-for-a-lock) explains lock wait
+  limits and which [webhook settings](./docs/plugins.md#webhook-limits) stop
+  delivery before the first request.
+- The `init` example explains how to use the lifecycle hooks returned by
+  `realtime()` in an app with svelte-realtime.
+- The README and the migration guide install the current release on SvelteKit 2 and 3.
+- The type comments say that `createQueue` needs a `maxSize` below `maxPendingTotal`,
+  and that the page knows the numbers of `ctx.rng` in advance.
+- The [smooth authority guide](./docs/smooth-authority.md) explains how the first
+  frame after a pause can show motion past a stop while the last repeated position
+  awaits delivery.
+- The [plugin guide](./docs/plugins.md#presence-and-cursor-snapshots) says in
+  which request a presence diff goes out when several changes share a timer.
+- The types and the [development lifecycle](./docs/development-lifecycle.md) say what
+  `platform.unsubscribe` does after a socket has closed.
+- The [proxy guide](./docs/proxies.md) has complete configurations for nginx,
+  Caddy, Apache, HAProxy and Traefik. `npm run test:proxies` checks them.
+- Clarified which protocol bindings and close behavior apply to the server.
+  The delivery test vectors are reusable by any compatible adapter.
+- The [client guide](./docs/client.md#page-suspension-and-reconnects) explains
+  when Back or Forward can reload the page in Firefox and how to detect a
+  cache restore.
 
 ## [0.0.2-next.0] - 2026-12-12
 
