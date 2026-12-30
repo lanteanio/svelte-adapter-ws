@@ -33,16 +33,15 @@ function refuseHttpLoopHold(socket) {
 }
 
 /**
- * Count a request, or work of that size, and close its connection when that one
- * keeps the event loop from everybody else (see createRequestHold). The socket
- * must still be open.
+ * Count a request, and close its connection when that one keeps the event loop
+ * from everybody else (see createRequestHold). The parser can still hand over
+ * requests it had read before the connection closed. Nobody gets their answers.
  *
  * @param {import('node:net').Socket} socket
- * @param {number} [cost]
  * @returns {boolean} whether the connection is closed
  */
-export function closeLoopHold(socket, cost = REQUEST_COST) {
-	return requestHold(socket, cost) && refuseHttpLoopHold(socket);
+export function closeLoopHold(socket) {
+	return socket.destroyed || (requestHold(socket, REQUEST_COST) && refuseHttpLoopHold(socket));
 }
 
 /** A piece of a body from this size on costs less than its bytes take on the wire. */
@@ -54,12 +53,17 @@ const SMALL_CHUNK_BYTES = 1024;
  * the loop turns. Larger pieces are not counted, so that no upload is too fast,
  * except when the body is `past` its limit and nobody wants the rest.
  *
+ * Once this is true, take no more pieces of that body. It does not look whether
+ * the socket is still open: after an answer that closes the connection the app
+ * can still read what has arrived.
+ *
  * @param {import('node:net').Socket} socket
  * @param {number} length
  * @param {boolean} [past]
+ * @returns {boolean} whether the connection is closed
  */
 export function closeBodyLoopHold(socket, length, past = false) {
-	return (past || length < SMALL_CHUNK_BYTES) && closeLoopHold(socket, past ? REQUEST_COST : 1);
+	return (past || length < SMALL_CHUNK_BYTES) && requestHold(socket, past ? REQUEST_COST : 1) && refuseHttpLoopHold(socket);
 }
 
 // The methods this adapter can deliver to a route. Node's parser only accepts

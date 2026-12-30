@@ -353,12 +353,18 @@ export function readBody(req, limit, state, res) {
 	// Timeout on every fast upload while still arming immediately for multi-read bodies.
 	microtask(armDeadline);
 	res?.once('finish', answered);
-	req.on('data', (chunk) => {
+	const onData = (chunk) => {
 		size += chunk.length;
 		receivedSinceDeadline += chunk.length;
 		// A body that comes in tiny pieces, or whose tail is being thrown away past
-		// its limit, can keep the loop as a flood of requests does.
-		if (closeBodyLoopHold(req.socket, chunk.length, size > limit)) return;
+		// its limit, can keep the loop as a flood of requests does. The body can end
+		// in the same read, so the app gets an error and never a part as the whole.
+		if (closeBodyLoopHold(req.socket, chunk.length, size > limit)) {
+			req.off('data', onData);
+			stopReading(new Error('Request aborted'));
+			finish?.(false);
+			return;
+		}
 		if (receivedSinceDeadline >= RECEIVE_REFRESH_BYTES) {
 			receivedSinceDeadline = 0;
 			if (timer !== null && (deadlineRemainingMs < RECEIVE_DEADLINE_MS || monotonicNow() - timerArmedAt >= 250)) {
@@ -391,7 +397,8 @@ export function readBody(req, limit, state, res) {
 			clearDeadline();
 			if (finalizing || res?.writableFinished) checkReader();
 		}
-	});
+	};
+	req.on('data', onData);
 	req.once('end', () => {
 		ended = true;
 		clearDeadline();

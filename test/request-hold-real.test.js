@@ -2,18 +2,20 @@
 // built server in a process of its own. Linux only, as the size of one read is.
 
 import { fork } from 'node:child_process';
+import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Worker } from 'node:worker_threads';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { closeBodyLoopHold } from '../src/runtime/handler/http-helpers.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { closeBodyLoopHold, closeLoopHold } from '../src/runtime/handler/http-helpers.js';
 import { resetRuntimeEnv, setRuntimeEnv } from '../src/runtime/runtime.js';
 import { createRequestHold, REQUEST_COST } from '../src/runtime/utils/loop-hold.js';
+import { buildRuntime } from './helpers/build-runtime.js';
 import { buildFixtureOnce } from './helpers/fixture-build.js';
 import { findOpenssl, loopbackCertificate } from './helpers/openssl.js';
 
@@ -111,8 +113,10 @@ describe.runIf(linux).each([['HTTP', false], ['TLS', true]])('a client that send
 			await over;
 			longest = Math.max(longest, await visit());
 			// Over TLS the server can lose a part of a large read behind an answer, which ends the
-			// connection too. Plain connections end only by the guard.
-			if (!secure) expect({ outcome, named: log.includes('event=http.loop-held') }).toEqual({ outcome: 'closed', named: true });
+			// connection too. Plain connections end only by the guard, which names each one once.
+			const lines = log.split('event=http.loop-held').length - 1;
+			if (secure) expect(lines).toBeLessThan(2);
+			else expect({ outcome, lines }).toEqual({ outcome: 'closed', lines: 1 });
 			shortest = Math.min(shortest, longest);
 			if (outcome === 'open') break;
 		}
@@ -222,6 +226,55 @@ describe('the hold of the event loop by requests', () => {
 		setup();
 		expect(handle(connection(1), 64, 5000)).toBe(false);
 		expect(handle(connection(2), 400, 20)).toBe(false);
+	});
+});
+
+describe('what was read together with the end of a connection', () => {
+	let built;
+	afterEach(() => {
+		built?.cleanup();
+		resetRuntimeEnv();
+		vi.restoreAllMocks();
+	});
+	// Every reading of the clock is a second later, and no turn ends.
+	const slow = () => {
+		let time = 0;
+		return { clock: { monotonic: () => (time += 1000) }, timers: { setImmediate: () => {} } };
+	};
+	const open = () => ({ destroyed: false, destroy() { this.destroyed = true; } });
+
+	// Node 22.0 and 24.9 go on with the requests of that read, later versions stop.
+	it('is refused without another line in the log', () => {
+		setRuntimeEnv(slow());
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const socket = open();
+		let handled = 0;
+		for (let i = 0; i < 2000; i++) if (!closeLoopHold(socket)) handled++;
+		expect(handled).toBeLessThan(5 * 32);
+		expect(warn.mock.calls.filter(([line]) => line.includes('event=http.loop-held'))).toHaveLength(1);
+	});
+
+	it('does not pass a part of a body off as all of it', async () => {
+		built = buildRuntime({});
+		const load = (file) => import(pathToFileURL(path.join(built.dir, file)).href);
+		const { readBody } = await load('handler/ssr.js');
+		(await load('runtime.js')).setRuntimeEnv(slow());
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const req = Object.assign(new EventEmitter(), {
+			headers: { 'transfer-encoding': 'chunked' }, socket: open(), pause() {}, resume() {}, isPaused: () => false
+		});
+		const read = new Response(readBody(req, Infinity, { aborted: false })).arrayBuffer()
+			.then((body) => body.byteLength, (error) => error.message);
+		for (let i = 0; i < 5000; i++) req.emit('data', Buffer.from('x'));
+		req.emit('end');
+		expect(await read).toBe('Request aborted');
+		expect(req.socket.destroyed).toBe(true);
+		expect(warn.mock.calls.filter(([line]) => line.includes('event=http.loop-held'))).toHaveLength(1);
+	});
+
+	it('leaves the body of an answered request to the app', () => {
+		const answered = { destroyed: true, destroy() { throw new Error('closed twice'); } };
+		expect(closeBodyLoopHold(answered, 1)).toBe(false);
 	});
 });
 
