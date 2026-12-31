@@ -1,5 +1,5 @@
-// A booted worker must satisfy the merge's completeness rule, and this is the
-// assertion that distinguishes the metrics lane landing from half-landing.
+// A booted worker must satisfy the merge's completeness rule, and this
+// assertion notices when only half of the metrics are there.
 //
 // src/runtime/utils/metrics-merge.js counts a worker toward
 // `metrics_snapshot_workers_reporting` only when every required worker counter

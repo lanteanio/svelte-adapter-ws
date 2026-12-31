@@ -17,9 +17,8 @@ import { describe, expect, it } from 'vitest';
 import { hasLeadCheckout, missingLeadFile, readLeadAtPin, repoRoot, uwsRoot } from './lead-pin.js';
 
 // svelte-adapter-uws is read at the revision this repo vendored from, never from its
-// working tree: that checkout belongs to a live session, and a file saved
-// there mid-edit would move this gate on a change that is not ours and is not
-// even committed. It also makes the verdict reproducible - the same two
+// working tree: an edit there that is not committed yet must not change the
+// result here. It also makes the verdict reproducible - the same two
 // checkouts answer the same way on any machine.
 const LEAD_SOURCES = readLeadAtPin(['src/runtime/handler/platform.js', 'protocol.schema.json']);
 
