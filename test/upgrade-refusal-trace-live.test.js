@@ -124,7 +124,9 @@ const held = [];
 
 beforeAll(async () => {
 	sieged = await boot({ protection: 'siege' });
-	gated = await boot({ upgradeAdmission: { maxConcurrent: 1, waitingRoom: false } });
+	// The parked handshake stays until the end of the file. After the usual five
+	// seconds it would be refused in the middle of a later test, with a span of its own.
+	gated = await boot({ upgradeTimeout: 600, upgradeAdmission: { maxConcurrent: 1, waitingRoom: false } });
 	ceiling = await boot({ upgradeAdmission: { maxConnections: 1, waitingRoom: false } });
 }, 60000);
 
