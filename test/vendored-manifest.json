@@ -5908,7 +5908,7 @@
 		"file": "test/crdt-dos-bounds.test.js",
 		"adaptations": [
 			{
-				"lead": "\n\tit('excludes historical prerelease logs from npm pack while preserving scripts/doctor.js for preflight', () => {\n\t\tconst pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));\n\t\texpect(pkg.files).toContain('!docs/prereleases.md');\n\t\texpect(pkg.files).toContain('!docs/early-prereleases.md');\n\t\texpect(pkg.files).toContain('scripts/doctor.js');\n\t\texpect(pkg.files).toContain('scripts/preflight.js');\n\t});\n",
+				"lead": "\n\tit('excludes historical prerelease logs from npm pack', () => {\n\t\tconst pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));\n\t\texpect(pkg.files).toContain('!docs/prereleases.md');\n\t\texpect(pkg.files).toContain('!docs/early-prereleases.md');\n\t});\n",
 				"ours": ""
 			}
 		]

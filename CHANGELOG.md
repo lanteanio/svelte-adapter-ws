@@ -15,6 +15,7 @@ was never on npm by itself. If you come from 0.0.1, start with its
 
 ### Security
 
+- Compact game events no longer contain fields that `toJSON()` leaves out, or `{}` for a `Date`.
 - The default presence field-name filter refuses names longer than 64 UTF-16 code units
   before looking them up in its cache, so a long client-provided name is not hashed
   for that lookup.

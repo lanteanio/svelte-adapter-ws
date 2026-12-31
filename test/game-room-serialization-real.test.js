@@ -65,10 +65,12 @@ for (const surface of ['production', 'createTestServer']) {
 					peer.send({ type: 'subscribe', topic, ref: 1 });
 					await until(() => peer.records.some(frame => frame.type === 'subscribed' && frame.ref === 1));
 				}
-				expect(() => platform.publishGame(null, topic, 'move', {
-					toJSON() { return { ok: true }; },
-					get unavailable() { throw new Error('Value unavailable'); }
-				})).toThrow(TypeError);
+				let reads = 0;
+				expect(() => platform.publishGame(null, topic, 'move', { get unavailable() {
+					if (++reads === 2) throw new Error('Value unavailable');
+					return true;
+				} })).toThrow(TypeError);
+				expect(reads).toBe(2);
 				expect(platform.publishGame(null, topic, 'move', { ok: true })).toEqual({ seq: 1, delivered: 2 });
 				await until(() => json.events.length > 0 && compact.events.length > 0);
 				expect(json.events).toEqual([[topic, 1, 'move', { ok: true }, 'json']]);
