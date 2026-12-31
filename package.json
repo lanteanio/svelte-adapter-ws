@@ -1,9 +1,9 @@
 {
 	"name": "svelte-adapter-ws",
-	"version": "0.0.2-next.0",
+	"version": "0.6.0",
 	"publishConfig": {
 		"access": "public",
-		"tag": "next"
+		"tag": "latest"
 	},
 	"description": "Serve SvelteKit pages and WebSockets on one Node.js port with ws and no required native addon.",
 	"author": "Kevin Radziszewski",

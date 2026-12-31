@@ -454,7 +454,7 @@ Concurrent requests can then share the render, while browsers and CDNs must
 revalidate before reuse. Set `s-maxage=0` to turn off both reuse in shared
 caches and render sharing.
 
-Builds made with `0.0.2-next.0` or earlier ignore the value and share a
+Builds made before `0.6.0` ignore the value and share a
 response with `s-maxage=0`. To tell the two apart, import
 `handler/ssr-dedup.js` from the build: current builds export
 `SSR_SHARING_CONTRACT` (`{ version: 2, sMaxAgeZeroDeclines: true }`), older
