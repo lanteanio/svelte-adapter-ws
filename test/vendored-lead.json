@@ -6,7 +6,8 @@
 	"exportsDeclarations": {},
 	"why": "The commit of svelte-adapter-uws this repo vendored from. The parity gate reads svelte-adapter-uws at THIS revision, never at its working tree: a lead checkout with uncommitted edits would otherwise turn this gate red for work that is not ours. Moving to a newer lead is a deliberate act - bump this rev, re-derive every vendored file, review what changed, commit the two together. fileRevisions pins independently verified contracts that were carried after the general source revision; every other file stays at rev. The public export gate uses exportsRevision for the entire package, ignoring file and section overrides; exportsFileRevisions names the declaration files that were carried from a later commit, exportsDeclarations single declarations of a file.",
 	"fileRevisions": {
-		"protocol.schema.json": "8febe4ca9fbc1ce61c1c1f1c89242f35ef695520"
+		"protocol.schema.json": "8febe4ca9fbc1ce61c1c1f1c89242f35ef695520",
+		"test/fixtures/kit3/package.json": "d04de836235b0136bf3ac741c46bfb5fcb1a9450"
 	},
 	"fileSections": {}
 }

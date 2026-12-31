@@ -4061,10 +4061,6 @@
 				"ours": "\t\t\"smoke:dev\": \"node smoke.mjs --dev\"\n"
 			},
 			{
-				"lead": "\t\t\"ws\": \"8.23.1\"\n",
-				"ours": "\t\t\"ws\": \"8.23.2\"\n"
-			},
-			{
 				"lead": "\t\t\"vite\": \"8.4.0\"\n",
 				"ours": "\t\t\"vite\": \"8.4.2\"\n"
 			}
