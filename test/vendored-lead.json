@@ -8,7 +8,10 @@
 	"fileRevisions": {
 		"protocol.schema.json": "8febe4ca9fbc1ce61c1c1f1c89242f35ef695520",
 		"test/fixtures/kit3/package.json": "d04de836235b0136bf3ac741c46bfb5fcb1a9450",
-		"test/fixtures/kit3/packed-modules.mjs": "52fb827d8d9a24293b18c4dbc03c28acc910176b"
+		"test/fixtures/kit3/packed-modules.mjs": "52fb827d8d9a24293b18c4dbc03c28acc910176b",
+		"test/cursor-cluster-real.test.js": "88e29106ce716ee273ed435d0a2a57073cf66cef",
+		"test/smooth-resync-live-real.test.js": "88e29106ce716ee273ed435d0a2a57073cf66cef",
+		"test/smooth-resync-order-real.test.js": "88e29106ce716ee273ed435d0a2a57073cf66cef"
 	},
 	"fileSections": {}
 }
