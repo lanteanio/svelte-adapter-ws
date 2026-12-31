@@ -14,14 +14,14 @@ latest release in the indicated major.
 
 | Profile | SvelteKit | Svelte | Vite | Vite plugin for Svelte | ws |
 |---|---|---|---|---|---|
-| kit2-floor | 2.0.0 | 4.0.0 | 5.0.3 | 3.0.0 | 8.18.0 |
+| kit2-floor | 2.0.0 | 4.0.0 | 5.0.3 | 3.0.0 | 8.23.4 |
 | svelte4 | 2.x | 4.x | 5.x | 3.x | 8.x |
 | svelte5-floor | 2.x | 5.0.0 | 6.0.0 | 5.x | 8.x |
 | vite6 | 2.x | 5.x | 6.x | 5.x | 8.x |
 | vite7-floor | 2.x | 5.x | 7.0.0 | 6.0.0 | 8.x |
 | vite7 | 2.x | 5.x | 7.x | 6.x | 8.x |
 | vite8-floor | 2.x | 5.x | 8.0.0 | 7.x | 8.x |
-| kit3-floor | 3.0.0 | 5.57.1 | 8.0.12 | 7.0.0 | 8.18.0 |
+| kit3-floor | 3.0.0 | 5.57.1 | 8.0.12 | 7.0.0 | 8.23.4 |
 | kit3 | 3.x | 5.x | 8.x | 7.x | 8.x |
 
 Run one profile locally with `npm run test:peers -- kit2-floor`. SvelteKit
