@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildRuntime, bootRuntime } from './helpers/build-runtime.js';
 import { rawConversation } from './helpers/raw-http.js';
 
@@ -8,7 +8,7 @@ const health = 'GET /healthz HTTP/1.1\r\nHost: localhost\r\n\r\n';
 const bad = 'GET /bad HTTP/1.0\r\nHost: localhost\r\n\r\n';
 
 describe.each([false, true])('probe pipeline cork limit with TLS=%s', secure => {
- let payload, runtime;
+ let payload, runtime, env;
  const prefix = 'PROBE_CORK_LIMIT_';
  beforeAll(async () => {
   if (secure) {
@@ -19,8 +19,15 @@ describe.each([false, true])('probe pipeline cork limit with TLS=%s', secure => 
   }
   payload = buildRuntime({ replace: { ENV_PREFIX: JSON.stringify(prefix) } });
   runtime = await bootRuntime(payload);
+  // 256 requests in one read can take a busy machine more than the 25 ms after
+  // which the server closes a connection that keeps the others waiting. That
+  // time stands still here.
+  env = await import(pathToFileURL(path.join(payload.dir, 'runtime.js')).href);
+  const now = performance.now();
+  env.setRuntimeEnv({ clock: { monotonic: () => now } });
  });
  afterAll(async () => {
+  env?.resetRuntimeEnv();
   await runtime?.close(); payload?.cleanup();
   for (const key of ['SSL_CERT', 'SSL_KEY', 'SSL_WATCH']) delete process.env[prefix + key];
  });
