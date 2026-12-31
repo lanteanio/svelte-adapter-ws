@@ -1084,7 +1084,8 @@ function drainDeadline(res, expire) {
 	let queued = nativeQueue();
 	// A write that filled the buffer can still be auto-corked until the
 	// next tick. Take its native baseline once the write has been submitted.
-	if (!queued && res.writableCorked) setImmediateTimer(() => { queued = nativeQueue(); });
+	// Node before 24.22 corks the socket for it and reports nothing on `res`.
+	if (!queued && (res.writableCorked || res.socket?.writableCorked)) setImmediateTimer(() => { queued = nativeQueue(); });
 	let timer = setTimer(check, RESPONSE_DRAIN_TIMEOUT_MS);
 	timer.unref?.();
 	function check() {

@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A streamed answer no longer breaks off after 60 seconds while the visitor is still
+  receiving one large piece of it, for example 8 MB on a line with 1 Mbit/s. This
+  happened on Node 22 and on Node 24 before 24.22. A visitor who receives nothing for
+  60 seconds still loses the connection.
+
 ## [0.6.0] - 2026-12-31
 
 The version number is now the one of svelte-adapter-uws, so 0.6.0 follows 0.0.1.
