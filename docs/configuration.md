@@ -210,7 +210,9 @@ browser navigation to the WebSocket path (or to `waitingRoom.path`, default
 frees, polling `waitingRoom.admitCheckPath` (default `/__admit-check`), while
 WebSocket clients and non-HTML requests keep `503` with a jittered
 `Retry-After`. `waitingRoom: false` drops the polling page and answers an HTML
-navigation with a minimal accessible `503` instead. `waitingRoom.template`
+navigation with a minimal accessible `503` instead. Every `503` of these limits is in the
+log with its reason, see
+[`ADAPTER-ERR-UPGRADE-CAPACITY`](./errors.md#adapter-err-upgrade-capacity). `waitingRoom.template`
 takes a full HTML document with `{{token}}` substitution, and
 `waitingRoom.renderer` takes a module path that renders per request for
 locale-aware pages; the two are mutually exclusive and both are validated when

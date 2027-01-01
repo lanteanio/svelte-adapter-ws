@@ -13,6 +13,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vulnerabilities (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234 and
   GHSA-w7p6-25gg-jppr), and an existing lockfile could keep one of them.
 
+### Added
+
+- The log says why WebSocket connections are refused with 503, with
+  [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
+  refusal of each reason at once, the others of that minute as a number. Until now only a metric,
+  a trace or `WS_DEBUG=1` showed them.
+
 ### Fixed
 
 - A streamed answer no longer breaks off after 60 seconds while the visitor is still
