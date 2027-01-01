@@ -13,6 +13,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vulnerabilities (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234 and
   GHSA-w7p6-25gg-jppr), and an existing lockfile could keep one of them.
 
+### Changed
+
+- An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
+
 ### Fixed
 
 - `assertPlatformContract()` no longer turns the built-in metrics on. Every bus of
