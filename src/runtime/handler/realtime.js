@@ -468,7 +468,7 @@ function countTransportFrame(payload) {
 // pacing queue. Every ceiling is off by default, so a zero-config build pays
 // one comparison per upgrade and nothing else.
 const admission = createUpgradeAdmission(wsOptions.upgradeAdmission);
-const reportRefusedUpgrade = createRefusedUpgradeReport(threadId);
+const refusedUpgrades = createRefusedUpgradeReport(threadId);
 const { tryAcquireAddress, firstMessage } = admission;
 // An attribution resolver can freeze its input, even on a refusal. Keep
 // ownership private so releasing capacity never needs to mutate user data.
@@ -1480,7 +1480,7 @@ export async function handleUpgrade(req, socket, head) {
 	// The app's shutdown hook is taking apart what a new connection would use.
 	if (refusesUpgrades()) {
 		noteUpgradeRejection(undefined, 'shutdown', req);
-		reportRefusedUpgrade('shutdown');
+		refusedUpgrades.shutdown();
 		if (wsDebug) debugUpgradeRefusedEarly(req, 503, 'shutdown');
 		serveUpgradeRefusal(SHUTDOWN_REFUSAL);
 		return;
@@ -1492,7 +1492,7 @@ export async function handleUpgrade(req, socket, head) {
 	if (postureLevel() === 'siege') {
 		recordAdmissionRefusal(counters.activePosture, 'siege');
 		noteUpgradeRejection(undefined, 'siege', req);
-		reportRefusedUpgrade('siege');
+		refusedUpgrades.siege();
 		if (wsDebug) debugUpgradeRefusedEarly(req, 503, 'siege');
 		serveUpgradeRefusal();
 		return;
@@ -1512,7 +1512,8 @@ export async function handleUpgrade(req, socket, head) {
 		recordAdmissionRefusal(counters.activePosture, isCursor ? 'cursor_lane' : 'over_capacity');
 		if (!isCursor) admission.noteCapacityRejection();
 		noteUpgradeRejection(undefined, isCursor ? 'cursor_lane' : 'over_capacity', req);
-		reportRefusedUpgrade(isCursor ? 'cursor_lane' : 'over_capacity');
+		if (isCursor) refusedUpgrades.cursor_lane();
+		else refusedUpgrades.over_capacity();
 		if (wsDebug) debugUpgradeRefusedEarly(req, 503, isCursor ? 'cursor_lane' : 'over_capacity');
 		serveUpgradeRefusal();
 		return;
@@ -1542,7 +1543,7 @@ export async function handleUpgrade(req, socket, head) {
 	function rejectDeferredOverflow(collected) {
 		recordAdmissionRefusal(counters.activePosture, 'deferred_overflow');
 		noteUpgradeRejection(collected, 'deferred_overflow', directPeerTrusted);
-		reportRefusedUpgrade('deferred_overflow');
+		refusedUpgrades.deferred_overflow();
 		if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 503, 'deferred_overflow');
 		mUpgradeDeferredRejected?.inc();
 		releaseInFlight();
@@ -1554,7 +1555,7 @@ export async function handleUpgrade(req, socket, head) {
 	if (!admission.tryAcquireConnection()) {
 		recordAdmissionRefusal(counters.activePosture, 'connection_capacity');
 		noteUpgradeRejection(undefined, 'connection_capacity', req);
-		reportRefusedUpgrade('connection_capacity');
+		refusedUpgrades.connection_capacity();
 		if (wsDebug) debugUpgradeRefusedEarly(req, 503, 'connection_capacity');
 		releaseInFlight();
 		serveUpgradeRefusal();
@@ -1836,7 +1837,7 @@ export async function handleUpgrade(req, socket, head) {
 		// It was waiting for its hook or its turn when the shutdown hook started.
 		if (refusesUpgrades()) {
 			noteUpgradeRejection(headers, 'shutdown', directPeerTrusted);
-			reportRefusedUpgrade('shutdown');
+			refusedUpgrades.shutdown();
 			if (wsDebug) debugUpgradeRefused(wsRequestId, clientIp, 503, 'shutdown');
 			releaseInFlight();
 			serveUpgradeRefusal(SHUTDOWN_REFUSAL);
@@ -3674,9 +3675,10 @@ export function serveWsPathGet(req, res, pathname, search) {
 
 /** Says which limit answers 503 to somebody who opens the WebSocket path in a browser. */
 function reportRefusedNavigation() {
-	reportRefusedUpgrade(postureLevel() === 'siege' ? 'siege'
-		: admission.connectionHeadroom === 0 ? 'connection_capacity'
-		: admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent ? 'over_capacity' : 'deferred_overflow');
+	if (postureLevel() === 'siege') refusedUpgrades.siege();
+	else if (admission.connectionHeadroom === 0) refusedUpgrades.connection_capacity();
+	else if (admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent) refusedUpgrades.over_capacity();
+	else refusedUpgrades.deferred_overflow();
 }
 
 /**
