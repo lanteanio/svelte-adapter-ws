@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `assertPlatformContract()` no longer turns the built-in metrics on. Every bus of
+  svelte-adapter-uws-extensions calls it when it starts, so an app with a bus got
+  metrics it never asked for.
 - A streamed answer no longer breaks off after 60 seconds while the visitor is still
   receiving one large piece of it, for example 8 MB on a line with 1 Mbit/s. This
   happened on Node 22 and on Node 24 before 24.22. A visitor who receives nothing for
