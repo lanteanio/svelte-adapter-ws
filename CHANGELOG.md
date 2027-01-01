@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   receiving one large piece of it, for example 8 MB on a line with 1 Mbit/s. This
   happened on Node 22 and on Node 24 before 24.22. A visitor who receives nothing for
   60 seconds still loses the connection.
+- `checkSimGoldens` from the `/sim` entry is not `ok` if a seed that is missing from the
+  corpus fails, and lists it in `newFailures`. It used to count such a seed as added and
+  pass. A new seed without a failure still passes.
 
 ## [0.6.0] - 2026-12-31
 
