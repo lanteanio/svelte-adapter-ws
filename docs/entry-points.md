@@ -16,7 +16,7 @@ The default root export is the adapter. Import the types `PublishCommit`, `Batch
 | [`svelte-adapter-ws/egress`](../src/egress.d.ts) | Publish-egress ledger and option validation for external buses | Node runtime | `EGRESS_DEFAULT_WINDOW_MS`, `assertEgressOptions`, `assertEgressTenantResolver`, `binaryFrameChargeBytes`, `createEgressAccount`, `envelopeWireBytes`, `normalizeEgressOptions` | [External bus egress](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/tenancy.md#external-bus-egress-configuration) |
 | [`svelte-adapter-ws/platform-contract`](../src/platform-contract.d.ts) | [Validate production and test platforms](./platform-contract.md) | Universal | `PLATFORM_MEMBERS`, `PLATFORM_CONTRACT`, `TEST_PLATFORM_CONTRACT`, `definePlatformContract`, `assertPlatformContract`, `INVALID_PLATFORM_CONTRACT`, `PLATFORM_ACTIVATION_FAILED` | [Platform contract](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/platform-contract.md) |
 | [`svelte-adapter-ws/client`](../src/client.d.ts) | Reactive connection and topic stores | Browser | `bindIngress`, `classifyCloseCode`, `connect`, `connectCore`, `count`, `crud`, `denials`, `failure`, `features`, `latest`, `lookup`, `nextReconnectDelay`, `on`, `onDerived`, `onRequest`, `once`, `overloads`, `ready`, `registerWireCodec`, `revoked`, `setTopicManaged`, `status` | [Client store API](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/client.md#client-store-api) |
-| [`svelte-adapter-ws/client/core`](../src/client-core.d.ts) | Connection for sends and server requests | Browser | `connectCore` | [Smaller browser imports](#smaller-browser-imports) |
+| [`svelte-adapter-ws/client/core`](../src/client-core.d.ts) | Connection for sends, server requests and topics that the server subscribes | Browser | `connectCore` | [Smaller browser imports](#smaller-browser-imports) |
 | [`svelte-adapter-ws/client/webtransport`](../src/client-webtransport.d.ts) | Reliable stream to a compatible endpoint (experimental) | Browser | `connectWebTransport` | [WebTransport](./client-webtransport.md) |
 | [`svelte-adapter-ws/package.json`](../package.json) | Package metadata | Universal | `default` | [Public entry points](#public-entry-points) |
 | [`svelte-adapter-ws/vite`](../src/vite.d.ts) | Development WebSocket and handler build plugin | Node build/dev | `default`, `uwsDev` | [Development parity](https://github.com/lanteanio/svelte-adapter-uws/blob/dev/docs/development.md#development-preview--production) |
@@ -68,7 +68,8 @@ an explicit `source` and do not depend on legacy prefix attribution.
 
 Use `connectCore` from `svelte-adapter-ws/client/core` for sends and server
 requests. A later `connect()` from `svelte-adapter-ws/client` attaches topic
-support to the same connection. For DOM rendering, import `cursor`, `move` and
+support to the same connection. A framework can take the connection
+[in parts](client.md#the-connection-in-parts). For DOM rendering, import `cursor`, `move` and
 `reportViewport` from `svelte-adapter-ws/plugins/cursor/store` to leave the canvas
 and worker code out of the bundle.
 

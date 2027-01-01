@@ -115,13 +115,28 @@ A bundler keeps only the parts of the client that the application names. Sizes a
 |---|---:|
 | `status` | 5.9 KB |
 | `connectCore` | 8.6 KB |
-| `on` | 11.0 KB |
-| `connect` | 13.5 KB |
-| everything | 16.6 KB |
+| `on` | 11.3 KB |
+| `connect` | 13.8 KB |
+| everything | 16.9 KB |
 
 `connect()` returns a connection that can do everything, so it brings sending, server requests and the authentication and URL options with it. A page that only reads topics needs `on()` and the stores built on it, which open the connection by themselves.
 
 The pages of one application share the code of the connection. When one page uses `connect()`, a page that only shows `status` loads about 4 KB more than in the table, but no topic code.
+
+### The connection in parts
+
+A framework that knows what its page uses can take the connection in parts, and a bundle keeps only the parts it names:
+
+```js
+import { getSendConnection, withManagedTopics } from "svelte-adapter-ws/client/core";
+
+const connection = withManagedTopics(getSendConnection());
+const stop = connection.onManaged("todos").subscribe((event) => event && apply(event));
+connection.sendQueued({ type: "join", topic: "todos" }); // platform.subscribe(ws, "todos") in the message hook
+```
+
+- `getSendConnection()` is the shared connection without `onRequest()`, `overloads`, `oversized` and what the server says about itself. `getCoreConnection()` returns the same object with all of that, so call it as well on a page that needs it.
+- `withManagedTopics(connection)` adds `onManaged(topic)`, `events` and `denials` for topics that the server subscribes with `platform.subscribe()`. They send no subscribe frame, so after a reconnect the server has to subscribe them again. The last reader of a topic sends the unsubscribe frame. For a topic that the page subscribes, use `on()`, which adds the rest to the same connection.
 
 ## Wire revisions
 

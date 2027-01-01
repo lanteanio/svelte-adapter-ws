@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `getSendConnection()` and `withManagedTopics()` in
+  `svelte-adapter-ws/client/core` let a framework load only the parts of the
+  connection that a page uses. A page whose topics the server subscribes loads
+  no code for subscribe frames.
+
 ### Security
 
 - The adapter needs `ws` 8.23.4 or newer. The versions before it have known
