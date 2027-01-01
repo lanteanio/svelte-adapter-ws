@@ -67,7 +67,7 @@ import {
 import { createLoopHold, LOOP_HOLD_CLOSE_REASON, LOOP_HOLD_MS, PING_BYTES } from '../utils/loop-hold.js';
 import { CONTROL_FLOOD_CLOSE_CODE } from '../utils/byte-budget.js';
 import {
-	createUpgradeAdmission, negotiateRejection, isCursorLaneUpgrade, resolveWaitingRoom,
+	createUpgradeAdmission, negotiateRejection, isCursorLaneUpgrade, hasWaitingRoom, resolveWaitingRoom,
 	createWaitingRoomRequest, sendWaitingRoomPage, buildAccessibleCapacityRefusalPage,
 	jitterRetryAfter, REFUSAL_RETRY_AFTER_SECONDS, SHUTDOWN_REFUSAL, createPollCounter
 } from '../utils/upgrade-admission.js';
@@ -78,6 +78,7 @@ import { createConsistencyAuditor } from '../auditor.js';
 import { buildConnectionAuditSnapshot } from '../audit-snapshot.js';
 import { createResourceGrowthAuditor, structuralResourceProbes } from '../leak-probes.js';
 import { waitingRoomRenderer } from '../waiting-room-renderer-bridge.js';
+import { loadHtmlParser } from '../utils/html-parser.js';
 import { parseCookies, createCookies } from '../cookies.js';
 import {
 	leaseGrantFrame, leaseReportedSaturation,
@@ -482,6 +483,7 @@ const WATCH_RESERVATIONS = ADMISSION_ARMED || tryAcquireAddress !== null;
 // Content-negotiated rejection for over-capacity upgrades: resolved once (or
 // null when off), and null keeps the bare 503. On by default whenever the gate
 // can reject; the only escape is `waitingRoom: false`.
+if (hasWaitingRoom(wsOptions.upgradeAdmission)) await loadHtmlParser();
 const WAITING_ROOM = resolveWaitingRoom(wsOptions.upgradeAdmission, waitingRoomRenderer);
 // The rolling poll counter behind the queue-depth estimate. Created only with
 // a room to report to, so nothing is allocated for a server without one.

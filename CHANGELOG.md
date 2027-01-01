@@ -20,6 +20,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   happened on Node 22 and on Node 24 before 24.22. A visitor who receives nothing for
   60 seconds still loses the connection.
 
+### Changed
+
+- A server starts with less work. The HTML parser that checks the page of a waiting room
+  loads only when a limit for upgrades brings one.
+
 ## [0.6.0] - 2026-12-31
 
 The version number is now the one of svelte-adapter-uws, so 0.6.0 follows 0.0.1.

@@ -1407,15 +1407,19 @@ export default function (opts = {}) {
 			// The copied runtime lives in the app, but only the adapter declares
 			// parse5. Anchor the generated import there, including on strict
 			// installs where transitive dependencies are not hoisted. A deployed
-			// build can also supply parse5 directly without the build adapter.
+			// build can also supply parse5 directly without the build adapter. A
+			// server without a waiting room never loads it.
 			writeFileSync(
 				out + '/utils/html-parser.js',
 				"import { createRequire } from 'node:module';\n" +
 				"import { pathToFileURL } from 'node:url';\n" +
-				"let adapter;\n" +
-				"try { adapter = createRequire(import.meta.resolve('svelte-adapter-ws/package.json')); }\n" +
-				"catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error; }\n" +
-				"export const { parse } = await import(adapter ? pathToFileURL(adapter.resolve('parse5')).href : 'parse5');\n"
+				'export let parse;\n' +
+				'export async function loadHtmlParser() {\n' +
+				'\tlet adapter;\n' +
+				"\ttry { adapter = createRequire(import.meta.resolve('svelte-adapter-ws/package.json')); }\n" +
+				"\tcatch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error; }\n" +
+				"\t({ parse } = await import(adapter ? pathToFileURL(adapter.resolve('parse5')).href : 'parse5'));\n" +
+				'}\n'
 			);
 
 			// Runtime-readable identity metadata. Keep this as package/schema
