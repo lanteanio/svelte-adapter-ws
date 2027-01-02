@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   garbage collection. The server switches that off for its process once it is ready. Start it
   with `node --allocation-site-pretenuring build` to keep V8's own behavior.
 - An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
+- Opening and closing a WebSocket connection takes the server about a tenth less
+  processor time.
+- A connection, a compressed message and a request body no longer stay in memory until
+  the next full garbage collection, and neither does an answer with metrics or tracing on.
+- The consistency check of the open connections no longer compares the topics of a
+  connection with themselves, which was most of its work every 5 seconds.
 
 ### Fixed
 
