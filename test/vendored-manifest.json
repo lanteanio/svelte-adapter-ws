@@ -113,7 +113,13 @@
 		"file": "src/client.d.ts"
 	},
 	{
-		"file": "src/client-connection.js"
+		"file": "src/client-connection.js",
+		"adaptations": [
+			{
+				"lead": "\t\t\ttry { sessionStorage.setItem('svelte-adapter-ws.early', 'no'); } catch { /* one for each page then */ }\n",
+				"ours": "\t\t\ttry { sessionStorage.setItem('svelte-adapter-uws.early', 'no'); } catch { /* one for each page then */ }\n"
+			}
+		]
 	},
 	{
 		"file": "src/client.js"
