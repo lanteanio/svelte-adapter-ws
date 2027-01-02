@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   garbage collection. The server switches that off for its process once it is ready. Start it
   with `node --allocation-site-pretenuring build` to keep V8's own behavior.
 - An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
+### Added
+
+- The log says why WebSocket connections are refused with 503, with
+  [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
+  refusal of each reason at once, the others of that minute as a number. Until now only a metric,
+  a trace or `WS_DEBUG=1` showed them.
 
 ### Fixed
 
