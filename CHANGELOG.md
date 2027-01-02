@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
   refusal of each reason at once, the others of that minute as a number. Until now only a metric,
   a trace or `WS_DEBUG=1` showed them.
+- A page that uses the connection as it starts opens the WebSocket while the
+  browser reads the HTML, several round trips earlier than before. This needs
+  no code; `websocket.earlyConnection: false` switches it off. The `upgrade`
+  and `open` hooks of such a page run before it is interactive.
+  See [the client guide](./docs/client.md#the-connection-opens-while-the-page-loads).
 - Opening and closing a WebSocket connection takes the server about a tenth less
   processor time.
 - A connection, a compressed message and a request body no longer stay in memory until
