@@ -386,7 +386,7 @@ function paceSocketWrites(socket) {
 	 * @param {string} encoding
 	 * @param {(error?: Error | null) => void} cb
 	 */
-	socket._writeGeneric = function(writev, data, encoding, cb) {
+	const pacedWrite = function(writev, data, encoding, cb) {
 		/** @type {{ chunk: any, encoding: string }[] | null} */
 		let entries = null;
 		if (writev) {
@@ -443,6 +443,7 @@ function paceSocketWrites(socket) {
 		};
 		writeNext();
 	};
+	socket._writeGeneric = pacedWrite;
 }
 
 /**

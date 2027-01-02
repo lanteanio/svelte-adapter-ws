@@ -18,10 +18,11 @@ export function beginHttpRead(socket) {
 	if (!state) {
 		const uncork = socket.uncork;
 		state = { uncork, holding: false, terminal: false, queued: new Map(), queuedBytes: 0, shortStatus: new Set() };
-		state.wrappedUncork = function() {
+		const wrappedUncork = function() {
 			if (state.holding && this.writableCorked <= 1) return;
 			return uncork.call(this);
 		};
+		state.wrappedUncork = wrappedUncork;
 		reads.set(socket, state);
 	}
 	if (state.terminal) return;
@@ -85,14 +86,15 @@ export function holdNativeReads(socket) {
 	const onIncoming = parser.onIncoming;
 	if (typeof onExecute !== 'function' || typeof onIncoming !== 'function') return;
 	let held = false;
-	parser.onIncoming = function() {
+	const holdIncoming = function() {
 		if (!held && parser._consumed === true) {
 			held = true;
 			beginHttpRead(socket);
 		}
 		return onIncoming.apply(this, arguments);
 	};
-	parser[key] = function() {
+	parser.onIncoming = holdIncoming;
+	const executed = function() {
 		try { return onExecute.apply(this, arguments); }
 		finally {
 			if (held) {
@@ -101,6 +103,7 @@ export function holdNativeReads(socket) {
 			}
 		}
 	};
+	parser[key] = executed;
 }
 
 // The native writer uses a numeric status for application Response objects.
@@ -187,10 +190,11 @@ export function endParserRefusal(socket, raw) {
 			// while it completes, then check again after its callback has run.
 			const callback = writable.writecb;
 			if (typeof callback !== 'function') { socket.destroy(); return; }
-			writable.writecb = function(...args) {
+			const written = function(...args) {
 				try { callback.apply(this, args); }
 				finally { if (args[0]) socket.destroy(args[0]); else writeRefusal(); }
 			};
+			writable.writecb = written;
 			return;
 		}
 		try { socket._write(raw, 'utf8', () => socket.destroy()); }

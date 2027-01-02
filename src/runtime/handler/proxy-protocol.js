@@ -126,7 +126,7 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 		// 0-byte connection cannot hold the parser open indefinitely.
 		timer = setTimer(() => socket.destroy(), PREAMBLE_TIMEOUT_MS);
 		timer?.unref?.();
-		parser.execute = (data) => {
+		const readPreamble = (data) => {
 			let offset = 0;
 			while (filled < SIGNATURE.length && offset < data.length) {
 				if (data[offset] !== SIGNATURE[filled]) {
@@ -170,6 +170,7 @@ function prepareHttpSocket(socket, proxyProtocol = false, deferBuffer = false) {
 			}
 			return data.length;
 		};
+		parser.execute = readPreamble;
 	}
 	readThroughExecute(socket, deferBuffer);
 	socket.once('close', restore);

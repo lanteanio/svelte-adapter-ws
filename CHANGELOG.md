@@ -38,6 +38,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
   refusal of each reason at once, the others of that minute as a number. Until now only a metric,
   a trace or `WS_DEBUG=1` showed them.
+- Opening and closing a WebSocket connection takes the server about a tenth less
+  processor time.
+- A connection, a compressed message and a request body no longer stay in memory until
+  the next full garbage collection, and neither does an answer with metrics or tracing on.
+- The consistency check of the open connections no longer compares the topics of a
+  connection with themselves, which was most of its work every 5 seconds.
 
 ### Fixed
 

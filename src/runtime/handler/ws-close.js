@@ -84,7 +84,8 @@ export function closeDrainOptions(WebSocket, timeoutMs) {
 			close(code, reason) {
 				const wasOpen = this.readyState === WebSocket.OPEN;
 				if (wasOpen && /** @type {any} */ (this)[MESSAGE_RUNS] && /** @type {any} */ (this)._closeFrameReceived) {
-					/** @type {any} */ (this)[MESSAGE_RUNS] = () => this.close(code, reason);
+					const closeLater = () => this.close(code, reason);
+					/** @type {any} */ (this)[MESSAGE_RUNS] = closeLater;
 					return;
 				}
 				super.close(code, reason);

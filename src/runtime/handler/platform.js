@@ -2293,7 +2293,10 @@ export const platform = {
 							per = { ...(admitOpts || {}) };
 							if (excludes[i] != null) per.excludeWs = excludes[i];
 							if (entrySeq !== undefined) per.seq = entrySeq;
-							if (entryRelayed !== null) per.onCommit = (c) => { entryRelayed[i] = c.relayed; };
+							if (entryRelayed !== null) {
+								const noteRelayed = (c) => { entryRelayed[i] = c.relayed; };
+								per.onCommit = noteRelayed;
+							}
 						}
 						ok = builtinPublishWire.call(platform, topic, event, datas[i], wire, per, WIRE_BATCH_PREPARED, prepared[i]) || ok;
 						committed = i + 1;
