@@ -13,8 +13,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   vulnerabilities (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234 and
   GHSA-w7p6-25gg-jppr), and an existing lockfile could keep one of them.
 
+### Changed
+
+- Under load, V8 no longer puts the objects of whole requests where they stay until a full
+  garbage collection. The server switches that off for its process once it is ready. Start it
+  with `node --allocation-site-pretenuring build` to keep V8's own behavior.
+- An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
+
 ### Fixed
 
+- `assertPlatformContract()` no longer turns the built-in metrics on. Every bus of
+  svelte-adapter-uws-extensions calls it when it starts, so an app with a bus got
+  metrics it never asked for.
 - A streamed answer no longer breaks off after 60 seconds while the visitor is still
   receiving one large piece of it, for example 8 MB on a line with 1 Mbit/s. This
   happened on Node 22 and on Node 24 before 24.22. A visitor who receives nothing for

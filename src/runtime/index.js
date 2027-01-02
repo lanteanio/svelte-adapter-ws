@@ -32,6 +32,7 @@ import { certExpiryAlert, createCertWatcher, createTlsDegradedLedger, readCertId
 import { describeValue } from './utils/option-values.js';
 import { readFdLimits, fdPreflightWarning } from './utils/fd-limit.js';
 import { createSdNotify } from './utils/sd-notify.js';
+import { keepObjectsYoung } from './utils/young-objects.js';
 import { emitLifecycleEvent, emitOperationalEvent, diagnosticError } from './diagnostic.js';
 
 // systemd readiness + watchdog (auto-detected from NOTIFY_SOCKET; a no-op
@@ -1786,6 +1787,7 @@ if (is_primary) {
 		bootHandler = handler;
 		if (latchedSignal !== null) stop(handler);
 		await handler.start(host, port);
+		keepObjectsYoung();
 		bootEnded();
 		// An instance that took a signal mid-boot is already draining and about to
 		// exit, so it never announces itself READY - telling the supervisor it came
@@ -1968,6 +1970,8 @@ if (is_primary) {
 			await handler.start(host, port, { reusePort: true });
 		}
 		if (!handler.isDraining()) parentPort.postMessage({ type: 'ready', role });
+
+		keepObjectsYoung();
 
 		// Handler graph is live: drain any relay / control traffic that
 		// arrived during init, in arrival order, then switch to live dispatch.
