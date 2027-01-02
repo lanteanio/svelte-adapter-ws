@@ -4199,7 +4199,7 @@
 		"file": "test/fixture/src/hooks.ws.setup-failure.js",
 		"adaptations": [
 			{
-				"lead": "\t\t// Production keeps its sockets in a list.\n\t\tconst push = Array.prototype.push;\n\t\tArray.prototype.push = function (...values) {\n\t\t\tif (typeof values[0]?.getUserData === 'function') {\n\t\t\t\tArray.prototype.push = push;\n\t\t\t\tthrow new Error('fixture connection registration failed');\n\t\t\t}\n\t\t\treturn push.apply(this, values);\n\t\t};\n",
+				"lead": "\t\t// Production keeps the records of its sockets in a list.\n\t\tconst push = Array.prototype.push;\n\t\tArray.prototype.push = function (...values) {\n\t\t\tif (typeof values[0]?.ws?.getUserData === 'function') {\n\t\t\t\tArray.prototype.push = push;\n\t\t\t\tthrow new Error('fixture connection registration failed');\n\t\t\t}\n\t\t\treturn push.apply(this, values);\n\t\t};\n",
 				"ours": ""
 			}
 		]
