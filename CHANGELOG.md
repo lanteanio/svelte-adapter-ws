@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A server starts with less work. The HTML parser that checks the page of a waiting room
   loads only when a limit for upgrades brings one.
+- The lists of open requests and of pages that are being rendered no longer keep finished
+  requests in memory until the next full garbage collection.
 
 ## [0.6.0] - 2026-12-31
 

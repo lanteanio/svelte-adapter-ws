@@ -20,6 +20,7 @@ import { declaresBodyPastCap, isDedupBufferable, readBodyUpTo, requestMayShare, 
 import { inOwnTurn, markOutputPending, releaseTurnIfFull } from './http-helpers.js';
 import { httpReadHeld, markShortHttpStatus } from './read-turn.js';
 import { negotiateEncoding } from '../utils/content-coding.js';
+import { TurnoverMap } from '../utils/turnover-map.js';
 import { recordTraceException, traceHttp, tracingEnabled } from '../tracing.js';
 import { incomingTraceContext } from './trace-parent.js';
 
@@ -125,9 +126,9 @@ export function reportLengthMismatch(target, requestId, declaredLength, observed
  * whether it has settled and its SharedResponse (or null), and a lazily
  * allocated set of waiter callbacks so a waiter whose own client disconnects
  * can detach and release immediately without retaining references on the leader.
- * @type {Map<string, InflightRender[]>}
+ * @type {TurnoverMap<string, InflightRender[]>}
  */
-const ssrInflight = new Map();
+const ssrInflight = new TurnoverMap();
 let ssrHeld = 0;
 
 /**
