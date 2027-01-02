@@ -281,8 +281,9 @@ describe('adapter build output', () => {
 			copyFileSync(path.join(out, 'handler/ws-transport.js'), path.join(app, 'transport.mjs'));
 			const load = () => execFileSync(process.execPath, ['--input-type=module', '--eval', `
 				import assert from 'node:assert/strict';
-				import { parse } from './parser.mjs';
+				import { parse, loadHtmlParser } from './parser.mjs';
 				import { WebSocket, WebSocketServer } from './transport.mjs';
+				await loadHtmlParser();
 				assert.equal(parse('<p>ok</p>').nodeName, '#document');
 				assert.equal(WebSocket.OPEN, 1);
 				new WebSocketServer({ noServer: true }).close();
@@ -296,8 +297,8 @@ describe('adapter build output', () => {
 			load();
 
 			writeFileSync(path.join(parent, 'package.json'), '{');
-			for (const file of ['parser.mjs', 'transport.mjs']) {
-				expect(() => execFileSync(process.execPath, [file], { cwd: app, stdio: 'pipe' }))
+			for (const code of ["(await import('./parser.mjs')).loadHtmlParser()", "import('./transport.mjs')"]) {
+				expect(() => execFileSync(process.execPath, ['--input-type=module', '--eval', 'await ' + code], { cwd: app, stdio: 'pipe' }))
 					.toThrow(/ERR_INVALID_PACKAGE_CONFIG/);
 			}
 		} finally {

@@ -64,6 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     failure, looks at every run of a seed, and fails on an empty corpus.
   - `runSimSwarm` and `exploreDeliveryConformance` are not `ok` if they ran no seed.
 
+### Changed
+
+- A server starts with less work. The HTML parser that checks the page of a waiting room
+  loads only when a limit for upgrades brings one.
+- The lists of open requests and of pages that are being rendered no longer keep finished
+  requests in memory until the next full garbage collection.
+- The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
+  half the work. They no longer load the code that admits upgrades.
+- Node no longer parses the `exports` of the package again for every file it loads.
+
 ## [0.6.0] - 2026-12-31
 
 The version number is now the one of svelte-adapter-uws, so 0.6.0 follows 0.0.1.

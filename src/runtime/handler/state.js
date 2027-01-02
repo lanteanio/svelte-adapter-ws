@@ -11,6 +11,7 @@ import { numSubscribers } from './topic-registry.js';
 import { receivesTopic } from '../utils/subscription-topics.js';
 import { isGapNotice, mistakesGapNotice } from '../utils/gap-notice.js';
 import { WS_SUBSCRIPTIONS } from '../utils/ws-symbols.js';
+import { RequestSignals } from '../utils/request-signal.js';
 
 /** @typedef {{ filePath: string, byteLength: number, ino: number, dev: number, mtimeMs: number }} DiskBody */
 /** @typedef {Buffer | DiskBody} StaticBody */
@@ -50,9 +51,8 @@ export const staticCache = new Map();
 /**
  * What ends the `request.signal` of each in-flight SSR and admin request.
  * Shutdown aborts whatever is still here when its drain budget runs out.
- * @type {Set<import('../utils/request-signal.js').RequestAbort>}
  */
-export const requestSignals = new Set();
+export const requestSignals = new RequestSignals();
 
 /**
  * Prerendered pages whose canonical form carries a trailing slash
