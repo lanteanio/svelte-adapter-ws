@@ -131,7 +131,7 @@ A framework that knows what its page uses can take the connection in parts, and 
 import { getSendConnection, withManagedTopics } from "svelte-adapter-ws/client/core";
 
 const connection = withManagedTopics(getSendConnection());
-const stop = connection.onManaged("todos").subscribe((event) => event && apply(event));
+const stop = connection.onManaged("todos").subscribe((event) => event && console.log(event.data));
 connection.sendQueued({ type: "join", topic: "todos" }); // platform.subscribe(ws, "todos") in the message hook
 ```
 

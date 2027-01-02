@@ -3679,7 +3679,8 @@ export function serveWsPathGet(req, res, pathname, search) {
 
 /** Says which limit answers 503 to somebody who opens the WebSocket path in a browser. */
 function reportRefusedNavigation() {
-	if (postureLevel() === 'siege') refusedUpgrades.siege();
+	const level = postureLevel();
+	if (level === 'siege') refusedUpgrades.siege();
 	else if (admission.connectionHeadroom === 0) refusedUpgrades.connection_capacity();
 	else if (admission.maxConcurrent > 0 && admission.inFlight >= admission.maxConcurrent) refusedUpgrades.over_capacity();
 	else refusedUpgrades.deferred_overflow();
