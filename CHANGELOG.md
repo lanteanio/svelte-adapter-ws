@@ -7,33 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2027-01-02
+
 ### Added
 
 - `getSendConnection()` and `withManagedTopics()` in
   `svelte-adapter-ws/client/core` let a framework load only the parts of the
   connection that a page uses. A page whose topics the server subscribes loads
   no code for subscribe frames and for binary topic frames.
-
-### Changed
-
-- A bundle that subscribes no topic and registers no wire codec no longer asks
-  the server for binary topic frames, which it could not read. It gets the same
-  events as JSON.
-
-### Security
-
-- The adapter needs `ws` 8.23.4 or newer. The versions before it have known
-  vulnerabilities (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234 and
-  GHSA-w7p6-25gg-jppr), and an existing lockfile could keep one of them.
-
-### Changed
-
-- Under load, V8 no longer puts the objects of whole requests where they stay until a full
-  garbage collection. The server switches that off for its process once it is ready. Start it
-  with `node --allocation-site-pretenuring build` to keep V8's own behavior.
-- An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
-### Added
-
 - The log says why WebSocket connections are refused with 503, with
   [`ADAPTER-ERR-UPGRADE-CAPACITY`](./docs/errors.md#adapter-err-upgrade-capacity): the first
   refusal of each reason at once, the others of that minute as a number. Until now only a metric,
@@ -50,6 +31,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the next full garbage collection, and neither does an answer with metrics or tracing on.
 - The consistency check of the open connections no longer compares the topics of a
   connection with themselves, which was most of its work every 5 seconds.
+
+### Changed
+
+- A bundle that subscribes no topic and registers no wire codec no longer asks
+  the server for binary topic frames, which it could not read. It gets the same
+  events as JSON.
+- Under load, V8 no longer puts the objects of whole requests where they stay until a full
+  garbage collection. The server switches that off for its process once it is ready. Start it
+  with `node --allocation-site-pretenuring build` to keep V8's own behavior.
+- An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
+- A server starts with less work. The HTML parser that checks the page of a waiting room
+  loads only when a limit for upgrades brings one.
+- The webhook plugin loads Node's HTTP client with the first delivery, not with its import.
+- The lists of open requests and of pages that are being rendered no longer keep finished
+  requests in memory until the next full garbage collection.
+- The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
+  half the work. They no longer load the code that admits upgrades.
+- Node no longer parses the `exports` of the package again for every file it loads.
 
 ### Fixed
 
@@ -70,16 +69,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     failure, looks at every run of a seed, and fails on an empty corpus.
   - `runSimSwarm` and `exploreDeliveryConformance` are not `ok` if they ran no seed.
 
-### Changed
+### Security
 
-- A server starts with less work. The HTML parser that checks the page of a waiting room
-  loads only when a limit for upgrades brings one.
-- The webhook plugin loads Node's HTTP client with the first delivery, not with its import.
-- The lists of open requests and of pages that are being rendered no longer keep finished
-  requests in memory until the next full garbage collection.
-- The cursor, CRDT, groups, presence, smooth and throttle plugins load with less than
-  half the work. They no longer load the code that admits upgrades.
-- Node no longer parses the `exports` of the package again for every file it loads.
+- The adapter needs `ws` 8.23.4 or newer. The versions before it have known
+  vulnerabilities (GHSA-8862-65x6-997w, GHSA-25qv-j4h4-x525, GHSA-rx28-c24h-x234 and
+  GHSA-w7p6-25gg-jppr), and an existing lockfile could keep one of them.
 
 ## [0.6.0] - 2026-12-31
 
