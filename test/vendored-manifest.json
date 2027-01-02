@@ -462,7 +462,49 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/subscription-topics.js"
+		"file": "src/runtime/utils/subscription-topics.js",
+		"adaptations": [
+			{
+				"lead": "import { Stamp } from './socket-record.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t#settled = false;\n\n\t/** The connection is over and its memberships are released, see {@link accountClosedLogicalSubscriptions}. */\n\tget settled() { return #settled in this && this.#settled; }\n\tsettle() { this.#settled = true; }\n",
+				"ours": ""
+			},
+			{
+				"lead": "/** On the prototype that the sockets of one endpoint share: the transport's own methods. */\nexport const RAW_SUBSCRIBE = Symbol.for('adapter-uws.raw-subscribe');\nexport const RAW_PUBLISH = Symbol.for('adapter-uws.raw-publish');\n\n/** Carries the raw method on a socket that is guarded by itself. */\nclass GuardedSocket extends Stamp {\n",
+				"ours": "/** Carries the raw method on the guarded socket itself, so a join looks nothing up. */\nclass GuardedSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {\n"
+			},
+			{
+				"lead": "\tstatic raw(ws) { return ws == null ? undefined : ws[RAW_SUBSCRIBE] ?? (#subscribe in ws ? ws.#subscribe : undefined); }\n",
+				"ours": "\tstatic raw(ws) { return ws != null && #subscribe in ws ? ws.#subscribe : undefined; }\n"
+			},
+			{
+				"lead": "export const GUARDED_SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });\n",
+				"ours": "const SUBSCRIBE = Object.freeze({ value: guardedSubscribe, writable: true, configurable: true, enumerable: false });\n"
+			},
+			{
+				"lead": "\tObject.defineProperty(ws, 'subscribe', GUARDED_SUBSCRIBE);\n",
+				"ours": "\tObject.defineProperty(ws, 'subscribe', SUBSCRIBE);\n"
+			},
+			{
+				"lead": "\tconst publish = this?.[RAW_PUBLISH] ?? transportPublish.get(this);\n\tif (!publish) throw withoutSocket('publish');\n",
+				"ours": "\tconst publish = transportPublish.get(this);\n"
+			},
+			{
+				"lead": "export const GUARDED_PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });\n",
+				"ours": "const PUBLISH = Object.freeze({ value: guardedPublish, writable: true, configurable: true, enumerable: false });\n"
+			},
+			{
+				"lead": "\tif (ws?.[RAW_PUBLISH] || transportPublish.has(ws)) return;\n",
+				"ours": "\tif (transportPublish.has(ws)) return;\n"
+			},
+			{
+				"lead": "\tObject.defineProperty(ws, 'publish', GUARDED_PUBLISH);\n",
+				"ours": "\tObject.defineProperty(ws, 'publish', PUBLISH);\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/tls-policy.js"
@@ -499,6 +541,10 @@
 		"adaptations": [
 			{
 				"lead": "(hasUWS ? describe : describe.skip)('prefix subscribe gate production runtime parity (subscribe-hooks + platform.subscribe + platform.checkSubscribe)', () => {\n\tlet built;\n\tbeforeAll(async () => {\n\t\tif (!buildFixtureOnce('default')) throw new Error('production fixture failed to build');\n\t\tconst builtDir = path.join(ROOT, 'test/fixture', variantOut('default'));\n\t\tconst [configMod, platformMod, hooksMod] = await Promise.all([\n\t\t\timport(pathToFileURL(path.join(builtDir, 'handler/config.js')).href),\n\t\t\timport(pathToFileURL(path.join(builtDir, 'handler/platform.js')).href),\n\t\t\timport(pathToFileURL(path.join(builtDir, 'handler/subscribe-hooks.js')).href)\n\t\t]);\n\t\tconfigMod.app.ws('/__gate-test', {});\n\t\tbuilt = {\n\t\t\tplatform: platformMod.platform,\n\t\t\trunUserSubscribeGate: hooksMod.runUserSubscribeGate\n\t\t};\n\t}, 120_000);\n\n\tit('runs guard BEFORE the built app subscribe hook, rewrites to logical topic, and keeps wire membership on original wire topic', async () => {\n\t\t// The default fixture's built hooks.ws.js subscribe(ws, topic) calls\n\t\t// ws.isSubscribed(topic), ws.getTopics(), ws.getBufferedAmount(),\n\t\t// ws.getRemoteAddressAsText() - so spying on ws.isSubscribed observes\n\t\t// the exact topic delivered to the real built production subscribe hook!\n\t\tconst order = [];\n\t\tconst hookSeenTopics = [];\n\t\tregisterPrefixSubscribeGate('@t/', (_ws, topic, ctx) => {\n\t\t\torder.push('gate:' + ctx.lane + ':' + topic);\n\t\t\tif (topic === '@t/deny') return { allow: false, reason: 'UNAUTHENTICATED' };\n\t\t\treturn topic.slice('@t/'.length);\n\t\t});\n\n\t\tconst baseWs = makeMockSocket(built.platform);\n\t\tconst ws = {\n\t\t\t...baseWs,\n\t\t\tisSubscribed(topic) {\n\t\t\t\torder.push('app:' + topic);\n\t\t\t\thookSeenTopics.push(topic);\n\t\t\t\treturn baseWs.nativeSubs.has(topic);\n\t\t\t},\n\t\t\tgetTopics() { return [...baseWs.nativeSubs]; },\n\t\t\tgetRemoteAddressAsText() { return new Uint8Array(0); }\n\t\t};\n\n\t\t// Guard allow + rewrite -> real built app subscribe hook receives 'orders:1',\n\t\t// while wire subscription & membership stay bound to '@t/orders:1'!\n\t\texpect(await built.platform.subscribe(ws, '@t/orders:1')).toBeNull();\n\t\texpect(baseWs.subs.has('@t/orders:1')).toBe(true);\n\t\texpect(baseWs.nativeSubs.has('@t/orders:1')).toBe(true);\n\t\texpect(baseWs.subs.has('orders:1')).toBe(false);\n\n\t\t// Guard deny -> real built app hook NEVER runs, wire subscription NOT installed!\n\t\texpect(await built.platform.subscribe(ws, '@t/deny')).toBe('UNAUTHENTICATED');\n\t\texpect(baseWs.subs.has('@t/deny')).toBe(false);\n\n\t\t// checkSubscribe (lane 'check' and observer lane 'observer')\n\t\texpect(await built.platform.checkSubscribe(ws, '@t/deny')).toBe('UNAUTHENTICATED');\n\t\texpect(await built.platform.checkSubscribe(ws, '@t/orders:1', { requireGrant: true })).toBeNull();\n\n\t\t// Direct runUserSubscribeGate on 'wire' lane\n\t\texpect(await built.runUserSubscribeGate(ws, '@t/wire-ok', 'wire')).toBeNull();\n\t\texpect(await built.runUserSubscribeGate(ws, '@t/deny', 'wire')).toBe('UNAUTHENTICATED');\n\n\t\texpect(hookSeenTopics).toEqual(['orders:1', 'orders:1', 'wire-ok']);\n\t\texpect(order).toEqual([\n\t\t\t'gate:platform:@t/orders:1',\n\t\t\t'app:orders:1',\n\t\t\t'gate:platform:@t/deny',\n\t\t\t'gate:check:@t/deny',\n\t\t\t'gate:observer:@t/orders:1',\n\t\t\t'app:orders:1',\n\t\t\t'gate:wire:@t/wire-ok',\n\t\t\t'app:wire-ok',\n\t\t\t'gate:wire:@t/deny'\n\t\t]);\n\t});\n\n\tit('blocks forbidden rewrites and skips app hooks cleanly when ws closes mid-await in production runUserSubscribeGate', async () => {\n\t\tconst appCalls = [];\n\t\tconst diagnostics = [];\n\t\tsetOperationalEventSink((ev) => diagnostics.push(ev));\n\t\ttry {\n\t\t\tlet releaseGate;\n\t\t\tconst gateEntered = new Promise((resolve) => {\n\t\t\t\tregisterPrefixSubscribeGate('@t/', async (_ws, topic) => {\n\t\t\t\t\tif (topic === '@t/close-mid-await') {\n\t\t\t\t\t\tresolve();\n\t\t\t\t\t\tawait new Promise((r) => { releaseGate = r; });\n\t\t\t\t\t\treturn 'after-close';\n\t\t\t\t\t}\n\t\t\t\t\tif (topic === '@t/nonascii') return 'caf\\u00e9';\n\t\t\t\t\treturn topic.slice('@t/'.length);\n\t\t\t\t});\n\t\t\t});\n\t\t\tregisterPrefixSubscribeGate('@other/', () => true);\n\n\t\t\tconst baseWs = makeMockSocket(built.platform);\n\t\t\tlet closed = false;\n\t\t\tconst ws = {\n\t\t\t\t...baseWs,\n\t\t\t\tgetUserData() {\n\t\t\t\t\tif (closed) throw new Error('Invalid access of closed uWS.WebSocket');\n\t\t\t\t\treturn baseWs.ud;\n\t\t\t\t},\n\t\t\t\tgetBufferedAmount() {\n\t\t\t\t\tif (closed) throw new Error('Invalid access of closed uWS.WebSocket');\n\t\t\t\t\treturn 0;\n\t\t\t\t},\n\t\t\t\tisSubscribed(topic) {\n\t\t\t\t\tappCalls.push(topic);\n\t\t\t\t\treturn baseWs.nativeSubs.has(topic);\n\t\t\t\t},\n\t\t\t\tgetTopics() { return [...baseWs.nativeSubs]; },\n\t\t\t\tgetRemoteAddressAsText() { return new Uint8Array(0); }\n\t\t\t};\n\n\t\t\t// Disallowed rewrites fail closed before app hook on production wire lane.\n\t\t\texpect(await built.runUserSubscribeGate(ws, '@t/__group:admins', 'wire')).toBe('FORBIDDEN');\n\t\t\texpect(await built.runUserSubscribeGate(ws, '@t/@other/secret', 'wire')).toBe('FORBIDDEN');\n\t\t\texpect(await built.runUserSubscribeGate(ws, '@t/nonascii', 'wire')).toBe('FORBIDDEN');\n\t\t\texpect(appCalls).toEqual([]);\n\n\t\t\t// Closing socket mid-await during async prefix gate skips app hook with zero INTERNAL_ERROR diagnostics.\n\t\t\tconst pending = built.runUserSubscribeGate(ws, '@t/close-mid-await', 'wire');\n\t\t\tawait gateEntered;\n\t\t\tclosed = true;\n\t\t\taccountClosedLogicalSubscriptions(baseWs.subs);\n\t\t\treleaseGate();\n\t\t\texpect(await pending).toBe('FORBIDDEN');\n\t\t\texpect(appCalls).toEqual([]);\n\t\t\texpect(diagnostics.filter((d) => d.event === 'runtime.subscribe-hook.failed')).toEqual([]);\n\t\t} finally {\n\t\t\tsetOperationalEventSink(null);\n\t\t}\n\t});\n});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t'runtime/utils/socket-record.js',\n",
 				"ours": ""
 			}
 		]
@@ -579,10 +625,6 @@
 				"ours": "import { deliveryAuthorization } from './delivery-authorization.js';\n"
 			},
 			{
-				"lead": "import { isClosePending } from '../utils/close-frame.js';\nimport { bumpOutUserData } from './pressure-metrics.js';\n",
-				"ours": "import { bumpOut } from './conn-stats.js';\n"
-			},
-			{
 				"lead": "\tif (result === 2) return CONTROL_REFUSED;\n\tif (userData !== null) bumpOutUserData(userData, payload);\n\treturn CONTROL_DELIVERED;\n",
 				"ours": "\tif (result === 2) return CONTROL_REFUSED;\n\tif (userData !== null) bumpOut(userData, payload);\n\treturn CONTROL_DELIVERED;\n"
 			},
@@ -591,12 +633,20 @@
 				"ours": " * Send several text control frames in order. The socket facade groups the\n * writes of one turn by itself.\n"
 			},
 			{
-				"lead": "\tif (payloads.length === 0) return CONTROL_DELIVERED;\n\tif (payloads.length === 1 || !canCorkPreparedBatch(ws)) {\n\t\tlet status = CONTROL_DELIVERED;\n\t\tfor (let i = 0; i < payloads.length; i++) {\n\t\t\tconst s = sendControl(ws, payloads[i]);\n\t\t\tif (s === CONTROL_GONE) return CONTROL_GONE;\n\t\t\tstatus = s;\n\t\t}\n\t\treturn status;\n\t}\n\tif (isClosePending(ws)) return CONTROL_GONE;\n\tlet userData = null;\n\ttry { userData = ws.getUserData(); }\n\tcatch {\n\t\t// No connection left to charge; the send below fails and increments closedWsAborts.\n\t}\n\tlet admitted = 0;\n\tlet flooded = false;\n\tfor (let i = 0; i < payloads.length; i++) {\n\t\tconst frameBytes = controlFrameBytes(payloads[i]);\n\t\tif (userData !== null && !chargeControlEgressUserData(userData, frameBytes)) {\n\t\t\tflooded = true;\n\t\t\tbreak;\n\t\t}\n\t\tadmitted++;\n\t}\n",
-				"ours": ""
-			},
-			{
 				"lead": "\tlet gone = false;\n\tconst writeAdmitted = () => {\n\t\tfor (let i = 0; i < admitted; i++) {\n\t\t\tconst payload = payloads[i];\n\t\t\tlet result;\n\t\t\ttry { result = deliveryAuthorization.control(ws, payload, false, null, false); }\n\t\t\tcatch {\n\t\t\t\tcounters.closedWsAborts++;\n\t\t\t\tgone = true;\n\t\t\t\tstatus = CONTROL_GONE;\n\t\t\t\treturn;\n\t\t\t}\n\t\t\tif (result === 2) {\n\t\t\t\tstatus = CONTROL_REFUSED;\n\t\t\t} else {\n\t\t\t\tif (userData !== null) bumpOutUserData(userData, payload);\n\t\t\t\tstatus = CONTROL_DELIVERED;\n\t\t\t}\n\t\t}\n\t};\n\tif (admitted > 1) {\n\t\ttry { ws.cork(writeAdmitted); }\n\t\tcatch {\n\t\t\tcounters.closedWsAborts++;\n\t\t\treturn CONTROL_GONE;\n\t\t}\n\t} else if (admitted === 1) {\n\t\twriteAdmitted();\n\t}\n\tif (flooded && !gone) {\n\t\trefuseControlFlood(ws, userData);\n\t\treturn CONTROL_GONE;\n",
 				"ours": "\tfor (const payload of payloads) {\n\t\tstatus = sendControl(ws, payload);\n\t\tif (status === CONTROL_GONE) break;\n"
+			},
+			{
+				"lead": "import { isClosePending } from '../utils/close-frame.js';\nimport { openUserData } from '../utils/socket-receiver.js';\nimport { bumpOutUserData } from './pressure-metrics.js';\n",
+				"ours": "import { bumpOut } from './conn-stats.js';\n"
+			},
+			{
+				"lead": "\tif (isClosePending(ws)) return CONTROL_GONE;\n\tlet userData = null;\n\ttry { userData = openUserData(ws) ?? ws.getUserData(); }\n\tcatch {\n\t\t// No connection left to charge; the caller's own send fails anyway.\n",
+				"ours": "\tif (isClosePending(ws)) return CONTROL_GONE;\n\tlet userData = null;\n\ttry { userData = ws.getUserData(); }\n\tcatch {\n\t\t// No connection left to charge; the caller's own send fails anyway.\n"
+			},
+			{
+				"lead": "\tif (payloads.length === 0) return CONTROL_DELIVERED;\n\tif (payloads.length === 1 || !canCorkPreparedBatch(ws)) {\n\t\tlet status = CONTROL_DELIVERED;\n\t\tfor (let i = 0; i < payloads.length; i++) {\n\t\t\tconst s = sendControl(ws, payloads[i]);\n\t\t\tif (s === CONTROL_GONE) return CONTROL_GONE;\n\t\t\tstatus = s;\n\t\t}\n\t\treturn status;\n\t}\n\tif (isClosePending(ws)) return CONTROL_GONE;\n\tlet userData = null;\n\ttry { userData = openUserData(ws) ?? ws.getUserData(); }\n\tcatch {\n\t\t// No connection left to charge; the send below fails and increments closedWsAborts.\n\t}\n\tlet admitted = 0;\n\tlet flooded = false;\n\tfor (let i = 0; i < payloads.length; i++) {\n\t\tconst frameBytes = controlFrameBytes(payloads[i]);\n\t\tif (userData !== null && !chargeControlEgressUserData(userData, frameBytes)) {\n\t\t\tflooded = true;\n\t\t\tbreak;\n\t\t}\n\t\tadmitted++;\n\t}\n",
+				"ours": ""
 			}
 		]
 	},
@@ -1044,12 +1094,16 @@
 		"file": "src/runtime/tracing.js",
 		"adaptations": [
 			{
-				"lead": "\t\tconst { writeStatus } = res;\n\t\tres.writeStatus = (line) => {\n\t\t\tconst status = parseInt(String(line), 10);\n",
-				"ours": "\t\tconst { writeHead } = res;\n\t\tres.writeHead = (status, ...rest) => {\n"
-			},
-			{
 				"lead": "\t\t\treturn writeStatus.call(res, line);\n",
 				"ours": "\t\t\treturn writeHead.call(res, status, ...rest);\n"
+			},
+			{
+				"lead": "\t\tconst { writeStatus } = res;\n\t\tconst tracedWriteStatus = (/** @type {any} */ line) => {\n\t\t\tconst status = parseInt(String(line), 10);\n",
+				"ours": "\t\tconst { writeHead } = res;\n\t\tconst tracedWriteHead = (/** @type {any} */ status, /** @type {any[]} */ ...rest) => {\n"
+			},
+			{
+				"lead": "\t\tres.writeStatus = tracedWriteStatus;\n",
+				"ours": "\t\tres.writeHead = tracedWriteHead;\n"
 			}
 		]
 	},
@@ -1133,6 +1187,46 @@
 			{
 				"lead": "/** Shared UTF-8 decoder",
 				"ours": "/** Validate the bytes first. A peer close never triggers the application advisory. */\nexport function applicationCloseReason(code, reason) {\n\tconst sent = closeFrameReason(code, reason);\n\tnoteRevocationReason(code, sent);\n\treturn sent;\n}\n\n/** Shared UTF-8 decoder"
+			},
+			{
+				"lead": "import { isOpenedSocket, isSocketClosed, TRANSPORT, transportOf, withoutSocket } from './socket-receiver.js';\nimport { ensureSocketRecord, socketRecord } from './socket-record.js';\n",
+				"ours": "import { isSocketClosed, withoutSocket } from './socket-receiver.js';\n"
+			},
+			{
+				"lead": "const closeReasonEncoder = new TextEncoder();\n\n/**\n",
+				"ours": "const closeReasonEncoder = new TextEncoder();\n\n/** Per-socket shared guard configuration (populated only when backpressure-safe close is configured). @type {WeakMap<object, CloseGuardConfig>} */\nconst guardConfigs = new WeakMap();\n\n/**\n"
+			},
+			{
+				"lead": "\tif (this == null || !(isOpenedSocket(this) || Object.hasOwn(this, 'end'))) throw withoutSocket('end');\n\tconst proto = transportOf(this);\n",
+				"ours": "\tif (this == null || !Object.hasOwn(this, 'end')) throw withoutSocket('end');\n\tconst proto = Object.getPrototypeOf(this);\n"
+			},
+			{
+				"lead": "\tconst cfg = socketRecord(this)?.closeConfig;\n",
+				"ours": "\tconst cfg = guardConfigs.get(this);\n"
+			},
+			{
+				"lead": "export const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configurable: true, enumerable: false });\n",
+				"ours": "const GUARDED_END = Object.freeze({ value: guardedEnd, writable: true, configurable: true, enumerable: false });\n"
+			},
+			{
+				"lead": " * Route every `end()` on one socket through the close rule,\n",
+				"ours": " * Route every `end()` on one of the adapter's sockets through the close rule,\n"
+			},
+			{
+				"lead": "\tif (/** @type {any} */ (ws)[TRANSPORT] !== undefined) return;\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tif (hasOwnEnd && socketRecord(ws)?.closeConfig !== undefined) return;\n",
+				"ours": "\tif (hasOwnEnd && guardConfigs.has(ws)) return;\n"
+			},
+			{
+				"lead": "\tif (config != null) ensureSocketRecord(ws).closeConfig = config;\n",
+				"ours": "\tif (config != null) guardConfigs.set(ws, config);\n"
+			},
+			{
+				"lead": "\tconst proto = transportOf(ws);\n",
+				"ours": "\tconst proto = Object.getPrototypeOf(ws);\n"
 			}
 		]
 	},
@@ -1161,7 +1255,37 @@
 		"file": "src/runtime/utils/fd-limit.js"
 	},
 	{
-		"file": "src/runtime/utils/hook-boundary.js"
+		"file": "src/runtime/utils/hook-boundary.js",
+		"adaptations": [
+			{
+				"lead": "import { ensureSocketRecord, socketRecord } from './socket-record.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "}\n\n/**\n * Capture the final handler's message export before open can delegate to any\n",
+				"ours": "}\n\n/** @type {WeakMap<object, Function | undefined>} */\nconst mountedMessageHooks = new WeakMap();\n\n/**\n * Capture the final handler's message export before open can delegate to any\n"
+			},
+			{
+				"lead": "\tconst mounted = attestMessageHook(handlers, ws);\n",
+				"ours": "\tconst raw = handlers.message;\n\tconst mounted = typeof raw === 'function' ? raw : undefined;\n"
+			},
+			{
+				"lead": "\t});\n\treturn context;\n",
+				"ours": "\t});\n\tmountedMessageHooks.set(ws, mounted);\n\treturn context;\n"
+			},
+			{
+				"lead": "/**\n * The part of {@link createOpenContext} that every connection needs, for an app\n * without an open hook.\n *\n * @param {any} handlers\n * @param {object} ws\n * @returns {Function | undefined}\n */\nexport function attestMessageHook(handlers, ws) {\n\tconst raw = handlers.message;\n\tconst mounted = typeof raw === 'function' ? raw : undefined;\n\tensureSocketRecord(ws).messageHook = mounted;\n\treturn mounted;\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\treturn socketRecord(ws)?.messageHook;\n",
+				"ours": "\treturn mountedMessageHooks.get(ws);\n"
+			},
+			{
+				"lead": "\t// What a message comes as. It costs one object less than a copy of its buffer.\n\tif (value instanceof Uint8Array) return value.byteLength === 0 ? new ArrayBuffer(0) : new Uint8Array(value).buffer;\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/hook-failure-diagnostic.js"
@@ -1179,7 +1303,21 @@
 		"file": "src/runtime/utils/memory-wall.js"
 	},
 	{
-		"file": "src/runtime/utils/message-admission.js"
+		"file": "src/runtime/utils/message-admission.js",
+		"adaptations": [
+			{
+				"lead": "import { compiledMembers } from './compiled-members.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\treturn Object.freeze(compiledMembers({\n",
+				"ours": "\treturn Object.freeze({\n"
+			},
+			{
+				"lead": "\t}));\n",
+				"ours": "\t});\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/utils/metrics-merge.js"
@@ -1312,7 +1450,37 @@
 		]
 	},
 	{
-		"file": "src/runtime/utils/ws-symbols.js"
+		"file": "src/runtime/utils/ws-symbols.js",
+		"adaptations": [
+			{
+				"lead": "// The registry of a live connection notes it itself, where every copy of this\n// module can read it. A plain Set and the registries of the dev server and the\n// test server have an entry in a WeakMap keyed on the registry: one is created\n// fresh per connection at open and is never reused for another connection, so a\n// settled registry is settled for good and nothing accumulates.\n",
+				"ours": "// A WeakMap keyed on the registry itself: one is created fresh per connection at\n// open (`userData[WS_SUBSCRIPTIONS] = new Set()`) and is never reused for another\n// connection, so a settled registry is settled for good and nothing accumulates.\n"
+			},
+			{
+				"lead": "/** @param {Set<string>} subscriptions @returns {number | undefined} */\nfunction registryState(subscriptions) {\n\tif (/** @type {any} */ (subscriptions).settled === true) return REGISTRY_SETTLED;\n\treturn subscriptionRegistryStates().get(subscriptions);\n}\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\tif (!added) return false;\n\tif (registryState(subscriptions) === undefined) {\n",
+				"ours": "\tif (!added) return false;\n\tif (subscriptionRegistryStates().get(subscriptions) === undefined) {\n"
+			},
+			{
+				"lead": "\tif (registryState(subscriptions) === undefined) {\n",
+				"ours": "\tif (subscriptionRegistryStates().get(subscriptions) === undefined) {\n"
+			},
+			{
+				"lead": "\treturn subscriptions instanceof Set && registryState(subscriptions) === REGISTRY_SETTLED;\n",
+				"ours": "\treturn subscriptions instanceof Set && subscriptionRegistryStates().get(subscriptions) === REGISTRY_SETTLED;\n"
+			},
+			{
+				"lead": "\tconst state = registryState(subscriptions);\n",
+				"ours": "\tconst states = subscriptionRegistryStates();\n\tconst state = states.get(subscriptions);\n"
+			},
+			{
+				"lead": "\t// An entry of a WeakMap costs more than everything else here, and every\n\t// connection ends once. The set of a live connection notes it itself.\n\tif (state === undefined && typeof /** @type {any} */ (subscriptions).settle === 'function') /** @type {any} */ (subscriptions).settle();\n\telse subscriptionRegistryStates().set(subscriptions, REGISTRY_SETTLED);\n",
+				"ours": "\tstates.set(subscriptions, REGISTRY_SETTLED);\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/version-info.js"
@@ -1509,6 +1677,10 @@
 			{
 				"lead": "\t\t\t\tconsole.log(`[adapter-uws] Client must match: connect({ path: '${wsPath}' })`);\n",
 				"ours": "\t\t\t\tconsole.log(`[adapter-ws] Client must match: connect({ path: '${wsPath}' })`);\n"
+			},
+			{
+				"lead": "\t\t\t\t\twsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUUID();\n",
+				"ours": "\t\t\t\t\twsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUUID();\n\t\t\t\t\tObject.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });\n"
 			}
 		]
 	},
@@ -2333,6 +2505,10 @@
 			{
 				"lead": "\t\t}\n\t}\n",
 				"ours": "\t\t}\n\t},\nhookjoin: { out: 'build-hook-join', handler: './src/hooks.ws.hook-join.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },\n\thookjoinbatch: { out: 'build-hook-join-batch', handler: './src/hooks.ws.hook-join-batch.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },\n\tmetricsparityconfigured: {\n\t\tout: 'build-metrics-parity-configured',\n\t\thandler: './src/hooks.ws.runtime-metrics.js',\n\t\twebsocket: { ...metricsParityWebSocket, metrics: './src/runtime-metrics-store.js' }\n\t},\n\tmetricsparityhook: {\n\t\tout: 'build-metrics-parity-hook',\n\t\thandler: './src/hooks.ws.runtime-metrics.js',\n\t\twebsocket: metricsParityWebSocket\n\t},\n\tmessagerate: { out: 'build-message-rate', handler: null, websocket: { allowedOrigins: '*', upgradeRateLimit: 100, messageAdmission: { perConnectionRate: 1, rateWindowMs: 60_000 } } },\n\tlockeduserdata: { out: 'build-locked-user-data', handler: './src/hooks.ws.locked-user-data.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },\n\tcachebase: { out: 'build-cache-base', handler: null, base: '/foo' },\n\tgroupclientbatch: { out: 'build-group-client-batch', handler: './src/hooks.ws.group-client-batch.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },\n\tgroupclient: { out: 'build-group-client', handler: './src/hooks.ws.group-client.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 100 } },\n\tcoalescedcap: { out: 'build-coalesced-cap', handler: './src/hooks.ws.coalesced-cap.js', websocket: { allowedOrigins: '*' } },\n\tenvelopenames: { out: 'build-envelope-names', handler: './src/hooks.ws.envelope-names.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 1000 } },\n\tauthbodytiming: {\n\t\tout: 'build-auth-body-timing',\n\t\thandler: './src/hooks.ws.body-budget.js',\n\t\twebsocket: { allowedOrigins: '*', authPathRateLimit: 0, upgradeRateLimit: 100 }\n\t},\n\tsystemtopics: {\n\t\tout: 'build-system-topics',\n\t\thandler: './src/hooks.ws.system-topics.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\treceivedbatch: {\n\t\tout: 'build-received-batch',\n\t\thandler: null,\n\t\twebsocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, compression: true, egress: { windowMs: 60000, topic: { messages: 1 } } }\n\t},\n\t// A worker that crashes during its init hook while the primary is stalled,\n\t// so its detach goes unanswered until init, warmup and boot have finished.\n\tbootcrash: {\n\t\tout: 'build-boot-crash',\n\t\thandler: './src/hooks.ws.boot-crash.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100, primaryInit: './src/primary-init.stall.js' }\n\t},\n\t// Warms a probe route that records whether each request it answers was\n\t// the boot warmup render.\n\twarmupprobe: {\n\t\tout: 'build-warmup-probe',\n\t\thandler: null,\n\t\twarmup: { paths: ['/', '/warmup-probe'] },\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\t// One upgrade per tick, so two hooks settling together defer the second,\n\t// and a one-second upgrade timeout for the lane whose hook never settles.\n\tsurfaceparity: {\n\t\tout: 'build-surface-parity',\n\t\thandler: './src/hooks.ws.surface-parity.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tupgradelanes: {\n\t\tout: 'build-upgrade-lanes',\n\t\thandler: './src/hooks.ws.upgrade-lanes.js',\n\t\twebsocket: { authorizeWireSubscribe: false, allowedOrigins: '*', upgradeRateLimit: 100, upgradeTimeout: 1, upgradeAdmission: { perTickBudget: 1 } }\n\t},\n\tcanonicalhost: {\n\t\tout: 'build-canonical-host',\n\t\thandler: null,\n\t\thealthCheckPath: '/alive-canonical',\n\t\treadinessCheckPath: '/ready-canonical',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tcanonicalproxy: {\n\t\tout: 'build-canonical-proxy',\n\t\tenvPrefix: 'TEST_CANON_',\n\t\thandler: null,\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\t// Readiness assertions need a fresh lifecycle even when serial suites reuse\n\t// the default built module after another file has shut it down.\n\t'requestlanes': {\n\t\tout: 'build-request-lanes',\n\t\thandler: null,\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 100 }\n\t},\n\tnoprecompress: { out: 'build-no-precompress', handler: null, precompress: false },\n\t// Exercise static env exports and template substitution in one real fallback build.\n\tstaticenvtemplate: {\n\t\tout: 'build-static-env-template',\n\t\tvitePlugin: false,\n\t\thandler: './src/hooks.ws.static-env-template.js',\n\t\tbuildEnv: { class: 'reserved-fixture', EXAMPLE_BUILD_LABEL: 'fallback-ok' },\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeAdmission: {\n\t\t\t\tmaxConcurrent: 4,\n\t\t\t\twaitingRoom: { template: '<!doctype html><html lang=\"en\" dir=\"ltr\"><head><meta charset=\"utf-8\"><title>Please wait</title><style>/* capacity */</style></head><body><main><h1>Please wait</h1><p role=\"status\" aria-live=\"polite\" aria-atomic=\"true\">Waiting</p><form method=\"get\"><button type=\"submit\">Try again</button></form></main></body></html>' }\n\t\t\t}\n\t\t}\n\t},\n\tcloseinopen: {\n\t\tout: 'build-close-in-open',\n\t\thandler: './src/hooks.ws.close-in-open.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 0 }\n\t},\n\tdrain: {\n\t\tout: 'build-drain',\n\t\thandler: './src/hooks.ws.drain.js',\n\t\twebsocket: { allowedOrigins: '*', compression: false }\n\t},\n\t// A cluster whose document is read over a WebSocket, with a message that ends\n\t// one worker by a fatal assertion.\n\tclustermetrics: {\n\t\tout: 'build-cluster-metrics',\n\t\thandler: './src/hooks.ws.cluster-metrics.js',\n\t\twebsocket: { allowedOrigins: '*', upgradeRateLimit: 0 }\n\t},\n\tadmissionmetrics: {\n\t\tout: 'build-admission-metrics',\n\t\thandler: './src/hooks.ws.runtime-metrics.js',\n\t\twebsocket: {\n\t\t\tallowedOrigins: '*',\n\t\t\tupgradeRateLimit: 1000,\n\t\t\tupgradeAdmission: { maxConcurrent: 2, perTickBudget: 1 }\n\t\t}\n\t}\n"
+			},
+			{
+				"lead": "\tturnpublishes: { out: 'build-turn-publishes', handler: './src/hooks.ws.turn-publishes.js', websocket: { allowedOrigins: '*', upgradeRateLimit: 0, compression: true, authorizeWireSubscribe: false } },\n",
+				"ours": ""
 			}
 		]
 	},
@@ -3930,6 +4106,14 @@
 			{
 				"lead": "\t\texpect([...RESERVED_UPGRADE_DATA_KEYS].sort()).toEqual([...actual.keys, '__proto__'].sort());\n",
 				"ours": "\t\tconst methods = actual.keys.filter((key) => !key.startsWith('_'));\n\t\texpect(methods).toContain('send');\n\t\texpect([...RESERVED_UPGRADE_DATA_KEYS]).toEqual(expect.arrayContaining([...methods, '__proto__']));\n"
+			},
+			{
+				"lead": "\t\t\t\tconst keys = new Set();\n\t\t\t\tfor (let at = Object.getPrototypeOf(ws); Object.getPrototypeOf(at) !== null; at = Object.getPrototypeOf(at)) {\n\t\t\t\t\tfor (const key of Object.getOwnPropertyNames(at)) if (key !== 'constructor') keys.add(key);\n\t\t\t\t}\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\t\t\tkeys: [...keys],\n",
+				"ours": "\t\t\t\t\tkeys: Object.getOwnPropertyNames(Object.getPrototypeOf(ws)).filter((key) => key !== 'constructor'),\n"
 			}
 		]
 	},
@@ -4006,7 +4190,13 @@
 		]
 	},
 	{
-		"file": "test/fixture/src/hooks.ws.setup-failure.js"
+		"file": "test/fixture/src/hooks.ws.setup-failure.js",
+		"adaptations": [
+			{
+				"lead": "\t\t// Production keeps its sockets in a list.\n\t\tconst push = Array.prototype.push;\n\t\tArray.prototype.push = function (...values) {\n\t\t\tif (typeof values[0]?.getUserData === 'function') {\n\t\t\t\tArray.prototype.push = push;\n\t\t\t\tthrow new Error('fixture connection registration failed');\n\t\t\t}\n\t\t\treturn push.apply(this, values);\n\t\t};\n",
+				"ours": ""
+			}
+		]
 	},
 	{
 		"file": "test/response-framing-real.test.js",
@@ -4422,7 +4612,25 @@
 		"file": "test/smooth-drain-types.test.js"
 	},
 	{
-		"file": "src/runtime/utils/delivery-authorization.js"
+		"file": "src/runtime/utils/delivery-authorization.js",
+		"adaptations": [
+			{
+				"lead": "import { compiledMembers } from './compiled-members.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "\treturn Object.freeze(compiledMembers({\n",
+				"ours": "\treturn Object.freeze({\n"
+			},
+			{
+				"lead": "\t\t\tif (authorize === null) return app.publish(topic, payload, binary, compressFrame(compress, payload, binary), logicalTopic);\n",
+				"ours": "\t\t\tif (authorize === null) return app.publish(topic, payload, binary, compressFrame(compress, payload, binary));\n"
+			},
+			{
+				"lead": "\t}));\n",
+				"ours": "\t});\n"
+			}
+		]
 	},
 	{
 		"file": "src/runtime/leak-lane-rules.js"
@@ -4622,7 +4830,19 @@
 				"ours": "\n/** Tells a connection that lost events to a full send buffer which topics it has to load again. */\nexport const skippedEvents = createSkippedEvents((ws, frame) => deliveryAuthorization.control(ws, frame));\n"
 			},
 			{
-				"lead": "\n// Remember the transport method before the first socket reaches an app hook.\n// Instrumentation can replace it on the prototype as well as on one socket.\nlet transportSend;\nexport function captureTransportSend(ws) {\n\tif (transportSend) return;\n\tconst prototype = Object.getPrototypeOf(ws);\n\tif (prototype) transportSend = Object.getOwnPropertyDescriptor(prototype, 'send')?.value;\n}\n\n// A cork groups writes on one native socket. Do not enter one around user\n// codecs, delivery decisions or replaced transports, which can retain work or\n// reenter the platform. Single-frame sends to different sockets cannot share it.\nexport function canCorkPreparedBatch(ws) {\n\treturn transportSend !== undefined\n\t\t&& !Object.hasOwn(ws, 'send') && ws.send === transportSend\n\t\t&& !deliveryAuthorization.armed\n\t\t&& typeof ws.cork === 'function';\n}\n\n// Only the original synchronous transport call can consume a borrowed frame.\n// Even reading the current method can invoke a getter that installs a policy.\nexport function sendBorrowedFrame(ws, frame, compress, topic) {\n\tconst send = ws.send;\n\tconst shouldCompress = shouldCompressFrame(compress, frame, true);\n\tif (deliveryAuthorization.armed) return deliveryAuthorization.send(ws, frame.slice(), true, shouldCompress, topic);\n\tdeliveryAuthorization.checkSize(frame, topic);\n\tif (send === transportSend) return send.call(ws, frame, true, shouldCompress);\n\treturn Reflect.apply(send, ws, [frame.slice(), true, shouldCompress]);\n}\n",
+				"lead": "import { capCounts, counters, topicSubscribers } from './state.js';\nimport { openUserData, transportOf } from '../utils/socket-receiver.js';\nimport { turnLoad } from '../utils/socket-record.js';\n",
+				"ours": "import { counters } from './state.js';\nimport { openUserData } from '../utils/socket-receiver.js';\n"
+			},
+			{
+				"lead": "import { BATCH, HOIST, PLAIN, createTurnPublishes } from '../utils/turn-publishes.js';\nimport { WS_CAPS } from '../utils/ws-symbols.js';\nimport { BATCH_HOIST_CAP } from '../wire.js';\n",
+				"ours": ""
+			},
+			{
+				"lead": "export const turnPublishes = createTurnPublishes({\n\tindex: topicSubscribers,\n\tload: turnLoad,\n\treads(ws) {\n\t\tconst caps = ws[WS_CAPS];\n\t\treturn !caps?.has('batch') ? PLAIN : caps.has(BATCH_HOIST_CAP) ? HOIST : BATCH;\n\t},\n\tbatching: () => capCounts.count('batch') > 0,\n\tmaxBackpressure: wsOptions?.maxBackpressure\n});\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\n// Remember the transport method before the first socket reaches an app hook.\n// Instrumentation can replace it on the prototype as well as on one socket.\nlet transportSend;\nexport function captureTransportSend(ws) {\n\tif (transportSend) return;\n\tconst prototype = transportOf(ws);\n\tif (prototype) transportSend = Object.getOwnPropertyDescriptor(prototype, 'send')?.value;\n}\n\n// A cork groups writes on one native socket. Do not enter one around user\n// codecs, delivery decisions or replaced transports, which can retain work or\n// reenter the platform. Single-frame sends to different sockets cannot share it.\nexport function canCorkPreparedBatch(ws) {\n\treturn transportSend !== undefined\n\t\t&& !Object.hasOwn(ws, 'send') && ws.send === transportSend\n\t\t&& !deliveryAuthorization.armed\n\t\t&& typeof ws.cork === 'function';\n}\n\n// Only the original synchronous transport call can consume a borrowed frame.\n// Even reading the current method can invoke a getter that installs a policy.\nexport function sendBorrowedFrame(ws, frame, compress, topic) {\n\tconst send = ws.send;\n\tconst shouldCompress = shouldCompressFrame(compress, frame, true);\n\tif (deliveryAuthorization.armed) return deliveryAuthorization.send(ws, frame.slice(), true, shouldCompress, topic);\n\tdeliveryAuthorization.checkSize(frame, topic);\n\tif (send === transportSend) return send.call(ws, frame, true, shouldCompress);\n\treturn Reflect.apply(send, ws, [frame.slice(), true, shouldCompress]);\n}\n",
 				"ours": ""
 			}
 		]
@@ -6267,6 +6487,74 @@
 			{
 				"lead": "\n/** Note that an opened socket has closed: first thing in the transport's close handler. @param {any} ws */\n",
 				"ours": "\n/** Mark a socket whose methods need no check: the facade in handler/ws-facade.js is a class of this package. @param {any} ws */\nexport function markSocketOpen(ws) {\n\tnew OpenSocket(ws);\n}\n\n/** Note that an opened socket has closed: first thing in the transport's close handler. @param {any} ws */\n"
+			},
+			{
+				"lead": "import { ensureSocketRecord, socketRecord } from './socket-record.js';\n\n/** @typedef {ReturnType<typeof import('./turn-publishes.js').createTurnPublishes>} TurnPublishes */\n",
+				"ours": ""
+			},
+			{
+				"lead": " * Whether `ws` is a socket that was opened, and no Proxy or copy of one. It stays one\n * when it has closed.\n * @param {any} ws\n",
+				"ours": " * Marks an opened socket. A Proxy or a copy of the socket does not carry the mark.\n * It holds the user data until the socket closes.\n"
+			},
+			{
+				"lead": "export function isOpenedSocket(ws) {\n\treturn socketRecord(ws)?.userData !== undefined;\n",
+				"ours": "class OpenSocket extends /** @type {any} */ (function (/** @type {any} */ ws) { return ws; }) {\n\t#userData;\n\t/** @param {any} ws */\n\tconstructor(ws) { super(ws); this.#userData = ws.getUserData(); }\n\t/** @param {unknown} value */\n\tstatic is(value) { return typeof value === 'object' && value !== null && #userData in value; }\n\t/** @param {any} ws */\n\tstatic userData(ws) { return ws.#userData; }\n\t/** @param {any} ws */\n\tstatic close(ws) { ws.#userData = null; }\n"
+			},
+			{
+				"lead": "\treturn socketRecord(ws)?.userData;\n}\n\n/** Mark an opened socket. Its record holds the user data until it closes. @param {any} ws */\nexport function openSocket(ws) {\n\tensureSocketRecord(ws).userData = ws.getUserData();\n",
+				"ours": "\treturn OpenSocket.is(ws) ? OpenSocket.userData(ws) : undefined;\n"
+			},
+			{
+				"lead": "\tconst record = socketRecord(ws);\n\tif (record !== undefined && record.userData !== undefined) record.userData = null;\n",
+				"ours": "\tif (OpenSocket.is(ws)) OpenSocket.close(ws);\n"
+			},
+			{
+				"lead": "\treturn socketRecord(ws)?.userData === null;\n",
+				"ours": "\treturn OpenSocket.is(ws) && OpenSocket.userData(ws) === null;\n"
+			},
+			{
+				"lead": "/**\n * On a prototype with guards in front of the transport's methods: the one behind it,\n * whose methods do not go through the guards.\n */\nexport const TRANSPORT = Symbol.for('adapter-uws.transport');\n\n/** The prototype whose `end` and `subscribe` no guard of the adapter stands in front of. @param {any} ws */\nexport function transportOf(ws) {\n\treturn ws[TRANSPORT] ?? Object.getPrototypeOf(ws);\n}\n\n/** What a client can tell from the publishes before it, so a socket first gets those that wait. */\nconst ORDERED = new Set([\n\t'send', 'end', 'close', 'subscribe', 'unsubscribe', 'publish', 'getBufferedAmount', 'ping',\n\t'sendFirstFragment', 'sendFragment', 'sendLastFragment'\n]);\n\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tif (!isOpenedSocket(this)) throw withoutSocket('unsubscribe');\n",
+				"ours": "\t\tif (!OpenSocket.is(this)) throw withoutSocket('unsubscribe');\n"
+			},
+			{
+				"lead": "\t\tif (left) leftDirectly(this, openUserData(this), topic);\n",
+				"ours": "\t\tif (left) leftDirectly(this, OpenSocket.userData(this), topic);\n"
+			},
+			{
+				"lead": " * @param {any} prototype - the transport's\n * @param {TurnPublishes} [turn] the publishes of this server that wait for the end of the turn\n * @returns {any}\n",
+				"ours": " * @param {any} ws\n"
+			},
+			{
+				"lead": "export function checkedPrototype(prototype, turn) {\n\tconst methods = turn?.methods ?? checkedMethods;\n\tlet checked = methods.get(prototype);\n",
+				"ours": "export function guardSocketReceiver(ws) {\n\tconst prototype = Object.getPrototypeOf(ws);\n\tlet checked = checkedMethods.get(prototype);\n"
+			},
+			{
+				"lead": "\t\t\tchecked[name] = function () {\n\t\t\t\tif (!isOpenedSocket(this)) throw withoutSocket(name);\n",
+				"ours": "\t\t\tchecked[name] = function () {\n\t\t\t\tif (!OpenSocket.is(this)) throw withoutSocket(name);\n"
+			},
+			{
+				"lead": "\t\t\tif (turn && ORDERED.has(name)) checked[name] = function () {\n\t\t\t\tif (!isOpenedSocket(this)) throw withoutSocket(name);\n\t\t\t\tif (name === 'close' && isSocketClosed(this)) return;\n\t\t\t\tif (turn.waiting !== 0) turn.before(this, name, arguments[0]);\n\t\t\t\treturn native.apply(this, arguments);\n\t\t\t};\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\tturn?.use(prototype);\n",
+				"ours": ""
+			},
+			{
+				"lead": "\t\t\tif (!isOpenedSocket(this)) throw withoutSocket('cork');\n",
+				"ours": "\t\t\tif (!OpenSocket.is(this)) throw withoutSocket('cork');\n"
+			},
+			{
+				"lead": "\t\tif (prototype.unsubscribe) reportLeaves(checked, checked.unsubscribe);\n\t\tmethods.set(prototype, checked);\n",
+				"ours": "\t\tif (prototype.unsubscribe) reportLeaves(checked, prototype.unsubscribe);\n\t\tcheckedMethods.set(prototype, checked);\n"
+			},
+			{
+				"lead": "\treturn checked;\n}\n\n/** Put the checked methods in front of one socket, and mark it as open. @param {any} ws @param {TurnPublishes} [turn] */\nexport function guardSocketReceiver(ws, turn) {\n\tconst checked = checkedPrototype(Object.getPrototypeOf(ws), turn);\n\topenSocket(ws);\n",
+				"ours": "\tnew OpenSocket(ws);\n"
 			}
 		]
 	},
@@ -6290,10 +6578,6 @@
 			{
 				"lead": "import { upgradeRefusalResponse, readUpgradeRefusal, writeUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';\n",
 				"ours": "import { upgradeRefusalResponse, readUpgradeRefusal, discardUpgradeRefusal } from './runtime/handler/upgrade-refusal.js';\n"
-			},
-			{
-				"lead": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n",
-				"ours": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending as closeWaits, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n"
 			},
 			{
 				"lead": "\n// The relay receive half's token, mirroring handler/platform.js: module-private,\n",
@@ -6410,6 +6694,22 @@
 			{
 				"lead": "\t\t\tif (!options.__app && closeLoopHold(res)) return;\n",
 				"ours": ""
+			},
+			{
+				"lead": "import { subscribeRecorded, unsubscribeRecorded, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';\nimport { isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';\nimport { guardSocket } from './runtime/utils/socket-guard.js';\n",
+				"ours": "import { subscribeRecorded, unsubscribeRecorded, guardSocketTopics, receivedTopics, receivesTopic, subscribeToCohort } from './runtime/utils/subscription-topics.js';\nimport { guardSocketReceiver, isSocketClosed, markSocketClosed, openUserData } from './runtime/utils/socket-receiver.js';\n"
+			},
+			{
+				"lead": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, endWithCloseGuard, closeFrameReason, isClosePending, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n",
+				"ours": "import { DEFAULT_CLOSE_DRAIN_TIMEOUT_MS, beginOpen, corkUpgrade, guardCloseFrames, endWithCloseGuard, closeFrameReason, isClosePending as closeWaits, flushPendingClose, clearPendingClose, getCloseDeadlineIntent, isDeferredRecoveryClose } from './runtime/utils/close-frame.js';\n"
+			},
+			{
+				"lead": "\t\t\t\tguardSocket(ws, closeGuardConfigT);\n",
+				"ours": "\t\t\t\tguardSocketReceiver(ws);\n\t\t\t\tguardCloseFrames(ws, closeGuardConfigT);\n\t\t\t\tguardSocketTopics(ws);\n"
+			},
+			{
+				"lead": "\t\t\t\twsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();\n",
+				"ours": "\t\t\t\twsPlatform.requestId = typeof carriedRequestId === 'string' ? carriedRequestId : randomUuid();\n\t\t\t\tObject.defineProperty(wsPlatform, 'connectionTraceContext', { value: null });\n"
 			}
 		]
 	},
@@ -6956,7 +7256,7 @@
 		"file": "test/backpressure-dropped.test.js",
 		"adaptations": [
 			{
-				"lead": "\tit('wires the uWS behavior callback directly to the exact counter', () => {\n\t\tconst source = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');\n\t\tconst ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });\n\t\tconst behaviorObjects = [];\n\t\twalk(ast, (node) => {\n\t\t\tif (node.type !== 'ObjectExpression') return;\n\t\t\tconst names = new Set(node.properties.map(propertyName));\n\t\t\tif (names.has('open') && names.has('message') && names.has('drain') && names.has('close')) {\n\t\t\t\tbehaviorObjects.push(node);\n\t\t\t}\n\t\t});\n\t\texpect(behaviorObjects).toHaveLength(1);\n\t\tconst dropped = behaviorObjects[0].properties.find((property) => propertyName(property) === 'dropped');\n\t\texpect(dropped).toBeDefined();\n\t\texpect(dropped.value.type).toBe('ArrowFunctionExpression');\n\t\texpect(dropped.value.params.map((param) => param.name)).toEqual(['ws', 'message']);\n\n\t\t// Only a call that IS a statement of the callback counts, and only one\n\t\t// the callback reaches: the arrow's expression body, or an expression\n\t\t// statement in its block before the first return or throw, or the\n\t\t// returned expression itself. A walk that collected every\n\t\t// CallExpression would still find the call inside\n\t\t// `false && recordBackpressureDrop(counters, message)`, where it is the\n\t\t// right operand of a logical expression and never runs, and a walk over\n\t\t// every statement would still find it after `return;` - the same\n\t\t// blindness a substring pin has, in a place where this file is the only\n\t\t// guard.\n\t\tconst body = dropped.value.body;\n\t\tconst calls = [];\n\t\tif (body.type === 'BlockStatement') {\n\t\t\tfor (const statement of body.body) {\n\t\t\t\tif (statement.type === 'ExpressionStatement') calls.push(statement.expression);\n\t\t\t\telse if (statement.type === 'ReturnStatement') { if (statement.argument) calls.push(statement.argument); break; }\n\t\t\t\telse if (statement.type === 'ThrowStatement') break;\n\t\t\t}\n\t\t} else {\n\t\t\tcalls.push(body);\n\t\t}\n\t\texpect(calls.some((call) =>\n\t\t\tcall.type === 'CallExpression' &&\n\t\t\tcall.callee.type === 'Identifier' &&\n\t\t\tcall.callee.name === 'recordBackpressureDrop' &&\n\t\t\tcall.arguments[0]?.type === 'Identifier' && call.arguments[0].name === 'counters' &&\n\t\t\tcall.arguments[1]?.type === 'Identifier' && call.arguments[1].name === 'message'\n\t\t)).toBe(true);\n\n\t\t// uWebSockets.js calls this in the middle of a publish. Any call on a\n\t\t// socket or the app from here can lose or repeat what others get, so the\n\t\t// callback has these statements and no others.\n\t\texpect(statements(source, body)).toEqual(['recordBackpressureDrop(counters, message);', 'skippedEvents.lost(ws, openUserData(ws));']);\n\t\tconst testing = readFileSync(new URL('../src/testing.js', import.meta.url), 'utf8');\n\t\tconst mirrored = [];\n\t\twalk(acorn.parse(testing, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {\n\t\t\tif (propertyName(node) === 'dropped' && node.value.type === 'FunctionExpression') mirrored.push(statements(testing, node.value.body));\n\t\t});\n\t\texpect(mirrored).toEqual([['skippedEvents.lost(ws, openUserData(ws));']]);\n\n\t\tconst sampler = readFileSync(new URL('../src/runtime/handler/pressure-metrics.js', import.meta.url), 'utf8');\n\t\texpect(sampler).toContain('takeBackpressureDropWindow(counters)');\n\t\texpect(sampler).toContain('pressureSnapshot.droppedFrames = droppedFrames');\n\t\texpect(sampler).toContain('pressureSnapshot.droppedBytes = droppedBytes');\n\t\texpect(source).toContain('mDroppedFrames?.inc({}, counters.lastDroppedFrames)');\n\t\texpect(source).toContain('mDroppedBytes?.inc({}, counters.lastDroppedBytes)');\n\t});\n\n",
+				"lead": "\tit('counts a frame that carried several events as that many', () => {\n\t\tconst window = { droppedFramesWindow: 0, droppedBytesWindow: 0 };\n\t\trecordBackpressureDrop(window, { byteLength: 300, events: 12 });\n\t\trecordBackpressureDrop(window, { byteLength: 7 });\n\t\texpect(takeBackpressureDropWindow(window)).toEqual({ droppedFrames: 13, droppedBytes: 307 });\n\t});\n\n\tit('wires the uWS behavior callback directly to the exact counter', () => {\n\t\tconst source = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');\n\t\tconst ast = acorn.parse(source, { ecmaVersion: 'latest', sourceType: 'module' });\n\t\tconst behaviorObjects = [];\n\t\twalk(ast, (node) => {\n\t\t\tif (node.type !== 'ObjectExpression') return;\n\t\t\tconst names = new Set(node.properties.map(propertyName));\n\t\t\tif (names.has('open') && names.has('message') && names.has('drain') && names.has('close')) {\n\t\t\t\tbehaviorObjects.push(node);\n\t\t\t}\n\t\t});\n\t\texpect(behaviorObjects).toHaveLength(1);\n\t\tconst dropped = behaviorObjects[0].properties.find((property) => propertyName(property) === 'dropped');\n\t\texpect(dropped).toBeDefined();\n\t\texpect(dropped.value.type).toBe('ArrowFunctionExpression');\n\t\texpect(dropped.value.params.map((param) => param.name)).toEqual(['ws', 'message']);\n\n\t\t// Only a call that IS a statement of the callback counts, and only one\n\t\t// the callback reaches: the arrow's expression body, or an expression\n\t\t// statement in its block before the first return or throw, or the\n\t\t// returned expression itself. A walk that collected every\n\t\t// CallExpression would still find the call inside\n\t\t// `false && recordBackpressureDrop(counters, message)`, where it is the\n\t\t// right operand of a logical expression and never runs, and a walk over\n\t\t// every statement would still find it after `return;` - the same\n\t\t// blindness a substring pin has, in a place where this file is the only\n\t\t// guard.\n\t\tconst body = dropped.value.body;\n\t\tconst calls = [];\n\t\tif (body.type === 'BlockStatement') {\n\t\t\tfor (const statement of body.body) {\n\t\t\t\tif (statement.type === 'ExpressionStatement') calls.push(statement.expression);\n\t\t\t\telse if (statement.type === 'ReturnStatement') { if (statement.argument) calls.push(statement.argument); break; }\n\t\t\t\telse if (statement.type === 'ThrowStatement') break;\n\t\t\t}\n\t\t} else {\n\t\t\tcalls.push(body);\n\t\t}\n\t\texpect(calls.some((call) =>\n\t\t\tcall.type === 'CallExpression' &&\n\t\t\tcall.callee.type === 'Identifier' &&\n\t\t\tcall.callee.name === 'recordBackpressureDrop' &&\n\t\t\tcall.arguments[0]?.type === 'Identifier' && call.arguments[0].name === 'counters' &&\n\t\t\tsource.slice(call.arguments[1]?.start, call.arguments[1]?.end) === 'turnPublishes.dropped(message)'\n\t\t)).toBe(true);\n\n\t\t// uWebSockets.js calls this in the middle of a publish. Any call on a\n\t\t// socket or the app from here can lose or repeat what others get, so the\n\t\t// callback has these statements and no others.\n\t\texpect(statements(source, body)).toEqual(['recordBackpressureDrop(counters, turnPublishes.dropped(message));', 'skippedEvents.lost(ws, openUserData(ws));']);\n\t\tconst turns = readFileSync(new URL('../src/runtime/utils/turn-publishes.js', import.meta.url), 'utf8');\n\t\tconst counted = [];\n\t\twalk(acorn.parse(turns, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {\n\t\t\tif (propertyName(node) !== 'dropped' || node.value.type !== 'FunctionExpression') return;\n\t\t\twalk(node.value, (part) => { if (part.type === 'CallExpression') counted.push(turns.slice(part.callee.start, part.callee.end)); });\n\t\t});\n\t\texpect([...new Set(counted)].sort()).toEqual(['Buffer.byteLength', 'sending.events.reduce']);\n\t\tconst testing = readFileSync(new URL('../src/testing.js', import.meta.url), 'utf8');\n\t\tconst mirrored = [];\n\t\twalk(acorn.parse(testing, { ecmaVersion: 'latest', sourceType: 'module' }), (node) => {\n\t\t\tif (propertyName(node) === 'dropped' && node.value.type === 'FunctionExpression') mirrored.push(statements(testing, node.value.body));\n\t\t});\n\t\texpect(mirrored).toEqual([['skippedEvents.lost(ws, openUserData(ws));']]);\n\n\t\tconst sampler = readFileSync(new URL('../src/runtime/handler/pressure-metrics.js', import.meta.url), 'utf8');\n\t\texpect(sampler).toContain('takeBackpressureDropWindow(counters)');\n\t\texpect(sampler).toContain('pressureSnapshot.droppedFrames = droppedFrames');\n\t\texpect(sampler).toContain('pressureSnapshot.droppedBytes = droppedBytes');\n\t\texpect(source).toContain('mDroppedFrames?.inc({}, counters.lastDroppedFrames)');\n\t\texpect(source).toContain('mDroppedBytes?.inc({}, counters.lastDroppedBytes)');\n\t});\n\n",
 				"ours": ""
 			}
 		]
@@ -7989,7 +8289,7 @@
 				"ours": ""
 			},
 			{
-				"lead": "\ndescribe('production handler parity checks (src/runtime/handler.js)', () => {\n\tconst handlerSrc = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');\n\tconst subscribeHooksSrc = readFileSync(new URL('../src/runtime/handler/subscribe-hooks.js', import.meta.url), 'utf8');\n\n\tit('propagates sendControl status from sendSubscribed and sendSubscribeDenied', () => {\n\t\texpect(subscribeHooksSrc).toContain('if (ref === null) return CONTROL_DELIVERED;');\n\t\texpect(subscribeHooksSrc).toContain(\"return sendControl(ws, JSON.stringify({ type: 'subscribed', topic, ref, epoch }));\");\n\t\texpect(subscribeHooksSrc).toContain(\"return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));\");\n\t});\n\n\tit('enforces the concurrent resume cap with close 1013 and finally decrement in handler.js', () => {\n\t\texpect(handlerSrc).toContain('exceedsPendingResumeCap({ pending: resumeUd[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })');\n\t\texpect(handlerSrc).toContain(\"ws.end(1013, 'Too many concurrent resumes')\");\n\t\texpect(handlerSrc).toContain('resumeUd[WS_PENDING_RESUMES] = (resumeUd[WS_PENDING_RESUMES] ?? 0) + 1;');\n\t\texpect(handlerSrc).toContain('resumeUd[WS_PENDING_RESUMES] = typeof prev === \\'number\\' && prev > 0 ? prev - 1 : 0;');\n\t});\n\n\tit('exits subscribe-batch denial and landing loops on CONTROL_GONE in handler.js', () => {\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain('let controlGone = false;');\n\t\texpect(handlerSrc).toContain('if (controlGone || isClosePending(ws)) {');\n\t\texpect(handlerSrc).toContain('catch { counters.closedWsAborts++; controlGone = true; continue; }');\n\t\texpect(handlerSrc).toContain('if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;');\n\t});\n});\n",
+				"lead": "\ndescribe('production handler parity checks (src/runtime/handler.js)', () => {\n\tconst handlerSrc = readFileSync(new URL('../src/runtime/handler.js', import.meta.url), 'utf8');\n\tconst subscribeHooksSrc = readFileSync(new URL('../src/runtime/handler/subscribe-hooks.js', import.meta.url), 'utf8');\n\n\tit('propagates sendControl status from sendSubscribed and sendSubscribeDenied', () => {\n\t\texpect(subscribeHooksSrc).toContain('if (ref === null) return CONTROL_DELIVERED;');\n\t\texpect(subscribeHooksSrc).toContain('return sendControl(ws, subscribedFrame(topic, JSON.stringify(ref), resolveSubscribedEpoch(userData, topic)));');\n\t\texpect(subscribeHooksSrc).toContain(\"return sendControl(ws, JSON.stringify({ type: 'subscribe-denied', topic: wireTopic, ref, reason }));\");\n\t});\n\n\tit('enforces the concurrent resume cap with close 1013 and finally decrement in handler.js', () => {\n\t\texpect(handlerSrc).toContain('exceedsPendingResumeCap({ pending: resumeUd[WS_PENDING_RESUMES] ?? 0, max: MAX_PENDING_RESUMES_PER_CONNECTION })');\n\t\texpect(handlerSrc).toContain(\"ws.end(1013, 'Too many concurrent resumes')\");\n\t\texpect(handlerSrc).toContain('resumeUd[WS_PENDING_RESUMES] = (resumeUd[WS_PENDING_RESUMES] ?? 0) + 1;');\n\t\texpect(handlerSrc).toContain('resumeUd[WS_PENDING_RESUMES] = typeof prev === \\'number\\' && prev > 0 ? prev - 1 : 0;');\n\t});\n\n\tit('exits subscribe-batch denial and landing loops on CONTROL_GONE in handler.js', () => {\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, msg.topics[i], ref, 'BATCH_OVERFLOW') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, typeof topic === 'string' ? topic : '', ref, 'INVALID_TOPIC') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, topic, ref, 'INVALID_TOPIC') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain(\"if (sendSubscribeDenied(ws, valid[i], ref, authzDenied?.[i] ? 'FORBIDDEN' : 'RATE_LIMITED') === CONTROL_GONE) return;\");\n\t\texpect(handlerSrc).toContain('let controlGone = false;');\n\t\texpect(handlerSrc).toContain('if (controlGone || isClosePending(ws)) {');\n\t\texpect(handlerSrc).toContain('catch { counters.closedWsAborts++; controlGone = true; continue; }');\n\t\texpect(handlerSrc).toContain('if (!controlGone && sendSubscribed(ws, topic, ref) === CONTROL_GONE) controlGone = true;');\n\t});\n});\n",
 				"ours": ""
 			}
 		]
