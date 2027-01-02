@@ -164,6 +164,16 @@ verify recovery after a worker wedges and after the primary process is killed.
 The drill uses its own token-protected fixture and checks that each replacement
 process becomes ready before continuing.
 
+## Garbage collection
+
+When the server is ready, the build's entry sets V8's option
+`--no-allocation-site-pretenuring` for the process. Without it V8 places objects of
+single requests into the old generation on Node 22.24 and 24, and every young
+collection then copies requests that ended long ago. The price is for objects that
+do live long: filling a cache with a million object literals takes up to half a
+second more CPU time. Start the server with
+`node --allocation-site-pretenuring build` to keep V8's own behavior.
+
 ## Health probes
 
 Use HTTP/1.1 GET or HEAD. The default liveness route `/healthz` returns

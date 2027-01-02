@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Under load, V8 no longer puts the objects of whole requests where they stay until a full
+  garbage collection. The server switches that off for its process once it is ready. Start it
+  with `node --allocation-site-pretenuring build` to keep V8's own behavior.
 - An open connection keeps about 850 bytes less. Its two ids were kept in many pieces.
 
 ### Fixed
