@@ -314,6 +314,20 @@ export interface WebSocketOptions {
 	path?: string;
 	/** Authenticate preflight route (default '/__ws/auth'). */
 	authPath?: string;
+
+	/**
+	 * Open the WebSocket while the browser reads the HTML, when the page asked
+	 * for the connection during server rendering. Set `false` when the client
+	 * connects with options the server cannot see, for example a `url` set in
+	 * `src/hooks.client.js`: it would close the early socket unused.
+	 *
+	 * Off by itself when the handler exports `authenticate` or
+	 * `upgradeAdmission.firstMessageTimeoutMs` is set.
+	 *
+	 * @default true
+	 */
+	earlyConnection?: boolean;
+
 	/**
 	 * Prefix for the reserved admin / observability route. When your WebSocket
 	 * handler exports an `admin(request)` function (svelte-realtime's auth-gated

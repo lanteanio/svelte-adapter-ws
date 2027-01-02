@@ -32,7 +32,7 @@ are refused, also when written as another path to the same directory, such as
 | In `websocket` | Options |
 | --- | --- |
 | Routes | `handler`, `path`, `authPath`, `adminPath`, `adminAuthAcknowledged` |
-| Connection | `idleTimeout`, `sendPingsAutomatically`, `maxPayloadLength`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression` |
+| Connection | `earlyConnection`, `idleTimeout`, `sendPingsAutomatically`, `maxPayloadLength`, `maxBackpressure`, `closeOnBackpressureLimit`, `closeDrainTimeoutMs`, `compression` |
 | Admission | `allowedOrigins`, `upgradeTimeout`, `upgradeRateLimit`, `upgradeRateLimitWindow`, `authPathRateLimit`, `authPathRateLimitWindow`, `upgradeAdmission`, `messageAdmission` |
 | Policy | `allowSystemTopicSubscribe`, `authorizeWireSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`, `compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` |
 | Resources | `maxTopicSeqEntries`, `pressure`, `egress`, `protection`, `postureExport`, `consistencyAuditIntervalMs`, `resourceGrowthAuditIntervalMs` |
@@ -67,14 +67,14 @@ good, because each check has ended before the next one starts. Calling them for
 another topic is fine unless the rule for that topic asks back.
 
 `allowSystemTopicSubscribe`, `allowNonAsciiTopics`, `authPathRequireOrigin`,
-`compressCredentialedResponses`, `unsafeSameOriginWithoutHostPin` and
-`adminAuthAcknowledged` accept only `true` or `false` (or `undefined` for the
-default). Convert environment variable strings to booleans before passing them.
-The same holds for `devSkipOriginCheck` on the `uws()` Vite plugin. In
-development it skips Vite's host policy for WebSocket upgrades and
-authentication requests, and the origin check on WebSocket upgrades. The
-authentication route keeps its origin check unless `authPathRequireOrigin` is
-`false` as well.
+`compressCredentialedResponses`, `earlyConnection`,
+`unsafeSameOriginWithoutHostPin` and `adminAuthAcknowledged` accept only `true`
+or `false` (or `undefined` for the default). Convert environment variable
+strings to booleans before passing them. The same holds for `devSkipOriginCheck`
+on the `uws()` Vite plugin. In development it skips Vite's host policy for
+WebSocket upgrades and authentication requests, and the origin check on
+WebSocket upgrades. The authentication route keeps its origin check unless
+`authPathRequireOrigin` is `false` as well.
 
 `authPathRequireOrigin: false` lets native (non-browser) clients use the
 authentication route, which send neither an `Origin` nor `Sec-Fetch-Site`. A
