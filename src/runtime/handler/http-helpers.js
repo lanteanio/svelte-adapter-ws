@@ -1131,10 +1131,11 @@ export function refuseUnparsedForbiddenMethods(server) {
 		const timer = setTimer(() => { cleanup(); socket.destroy(); }, timeoutMs);
 		timer?.unref?.();
 		socket.once('close', cleanup);
-		socket[PENDING_HEAD] = (/** @type {Buffer} */ chunk) => {
+		const readMore = (/** @type {Buffer} */ chunk) => {
 			head = Buffer.concat([head, chunk]);
 			decide();
 		};
+		socket[PENDING_HEAD] = readMore;
 		decide();
 	};
 	server.on('clientError', (/** @type {any} */ err, /** @type {import('node:net').Socket} */ socket) => {
@@ -1330,10 +1331,11 @@ export function applyShouldUpgradeCallback(server, shouldUpgradeCallback) {
 		const onIncoming = parser?.onIncoming;
 		if (typeof onIncoming !== 'function') return;
 		// `upgrade` is node's own field on the request, which its types leave out.
-		parser.onIncoming = (/** @type {any} */ req, /** @type {boolean} */ keepAlive) => {
+		const incoming = (/** @type {any} */ req, /** @type {boolean} */ keepAlive) => {
 			if (req.upgrade && req.method !== 'CONNECT' && !shouldUpgradeCallback(req)) req.upgrade = false;
 			return onIncoming(req, keepAlive);
 		};
+		parser.onIncoming = incoming;
 	};
 	server.on(server instanceof HttpServer ? 'connection' : 'secureConnection', install);
 	server.on(Symbol.for('svelte-adapter-ws.httpParserReady'), install);

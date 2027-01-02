@@ -2223,7 +2223,7 @@ class FrameTurns {
 		this.waiting = [];
 		this.at = 0;
 		// A tick queued by a microtask runs once no microtask is left.
-		this.next = () => {
+		const next = () => {
 			this.busy = false;
 			try {
 				while (!this.busy && this.at < this.waiting.length) this.handle(this.waiting[this.at++], this.waiting[this.at++]);
@@ -2231,12 +2231,14 @@ class FrameTurns {
 				if (!this.busy) this.finish();
 			}
 		};
-		this.settle = () => {
+		this.next = next;
+		const settle = () => {
 			// All frames of a read have been handed on by now. Without another one,
 			// or a close, there is nothing to keep in order.
 			if (this.waiting.length === 0 && dropPeerCloseHold(this.rawWs)) this.busy = false;
 			else process.nextTick(this.next); // determinism-allow: orders the frames of a real socket
 		};
+		this.settle = settle;
 	}
 
 	/** @param {Buffer} raw @param {boolean} isBinary */

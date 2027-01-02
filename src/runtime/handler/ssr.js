@@ -332,11 +332,12 @@ export function readBody(req, limit, state, res) {
 	// The parser enforces a valid declared length. With chunked framing the
 	// size is only known at EOF, so a finite answer waits for the budget check.
 	if (isChunked) {
-		state.finishBody = () => {
+		const finishBody = () => {
 			finalizing = true;
 			if (req.isPaused()) checkReader();
 			return /** @type {Promise<boolean>} */ (completed);
 		};
+		state.finishBody = finishBody;
 	}
 	const answered = () => {
 		receivedSinceDeadline = 0;

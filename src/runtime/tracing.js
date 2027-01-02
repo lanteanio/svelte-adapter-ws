@@ -168,7 +168,7 @@ export function traceHttp(name, res, options, fn) {
 	return traceOperation(name, options, (/** @type {any} */ span) => {
 		if (span === null) return fn(span);
 		const { writeHead } = res;
-		res.writeHead = (status, ...rest) => {
+		const tracedWriteHead = (/** @type {any} */ status, /** @type {any[]} */ ...rest) => {
 			try { span.setAttribute?.('http.response.status_code', status); } catch {}
 			if (status >= 500) {
 				if (!failed.has(span)) try { span.setAttribute?.('error.type', String(status)); } catch {}
@@ -176,6 +176,7 @@ export function traceHttp(name, res, options, fn) {
 			}
 			return writeHead.call(res, status, ...rest);
 		};
+		res.writeHead = tracedWriteHead;
 		return fn(span);
 	});
 }

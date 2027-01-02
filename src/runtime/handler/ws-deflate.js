@@ -187,7 +187,7 @@ function shareDeflaters(extension, socket) {
 
 	// zlib runs callbacks in its creation context. Create shared streams
 	// outside the request and deliver each result in the caller's context.
-	extension.compress = (data, fin, done) => {
+	const compressShared = (data, fin, done) => {
 		if (fin && !extension._deflate) {
 			const windows = Buffer.isBuffer(data) && sharedInputs.get(data);
 			if (windows) {
@@ -233,16 +233,17 @@ function shareDeflaters(extension, socket) {
 			});
 		});
 	};
+	extension.compress = compressShared;
 
 	// Borrow inside the ws 8 concurrency limiter so a waiting send never
 	// holds a compressor. Return it before the limiter admits the next send.
-	extension._compress = (data, fin, done) => {
+	const compressBorrowed = (data, fin, done) => {
 		if (!fin || extension._deflate) {
 			return _compress.call(extension, data, fin, fin ? releaseStream(extension, '_deflate', done) : done);
 		}
 		const slot = borrowDeflater(bits);
 		const { stream, chunks } = slot;
-		slot.finish = (error) => {
+		const finish = (error) => {
 			if (!slot.finish) return;
 			slot.finish = null;
 			if (error) {
@@ -259,8 +260,10 @@ function shareDeflaters(extension, socket) {
 			// RFC 7692 omits the four trailing sync flush bytes.
 			done(null, body.subarray(0, body.length - 4));
 		};
+		slot.finish = finish;
 		stream.write(data, slot.finish);
 	};
+	extension._compress = compressBorrowed;
 }
 
 // A trip through the zlib thread pool costs many times what inflating a short
@@ -381,14 +384,15 @@ function shareInflaters(extension) {
 	let inlineInput = INLINE_OUTPUT;
 
 	if (typeof cleanup === 'function') {
-		extension.cleanup = () => {
+		const forget = () => {
 			fragments = [];
 			length = 0;
 			return cleanup.call(extension);
 		};
+		extension.cleanup = forget;
 	}
 
-	extension.decompress = (data, fin, done) => {
+	const decompressShared = (data, fin, done) => {
 		if (fragments.length === 0 && fin) {
 			const size = data.length;
 			if (size < inlineInput && size <= INLINE_OUTPUT) {
@@ -443,14 +447,16 @@ function shareInflaters(extension) {
 			});
 		});
 	};
+	extension.decompress = decompressShared;
 
 	// Borrow inside the ws limiter so a waiting message holds no inflater.
-	extension._decompress = (data, fin, done) => {
+	const decompressBorrowed = (data, fin, done) => {
 		const owner = idleInflaters.pop() ?? createInflater();
 		owner._maxPayload = extension._maxPayload;
 		owner.done = done;
 		context.runInAsyncScope(_decompress, owner, data, fin, owner.complete);
 	};
+	extension._decompress = decompressBorrowed;
 }
 
 /**
@@ -465,16 +471,18 @@ export function releaseIdleCompression(socket) {
 		if (typeof extension._compress === 'function' && extension._isServer && !extension._options?.zlibDeflateOptions) {
 			shareDeflaters(extension, socket);
 		} else {
-			extension.compress = (data, fin, done) => compress.call(extension, data, fin,
+			const compressOnce = (data, fin, done) => compress.call(extension, data, fin,
 				fin ? releaseStream(extension, '_deflate', done) : done);
+			extension.compress = compressOnce;
 		}
 	}
 	if (extension.params.client_no_context_takeover) {
 		if (typeof extension._decompress === 'function' && extension._isServer && !extension._options?.zlibInflateOptions) {
 			shareInflaters(extension);
 		} else {
-			extension.decompress = (data, fin, done) => decompress.call(extension, data, fin,
+			const decompressOnce = (data, fin, done) => decompress.call(extension, data, fin,
 				fin ? releaseStream(extension, '_inflate', done) : done);
+			extension.decompress = decompressOnce;
 		}
 	}
 }
