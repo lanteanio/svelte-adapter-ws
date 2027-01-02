@@ -155,7 +155,7 @@ A message whose topic nobody listens to yet, such as one from the `open` hook, w
 
 Connection options that only the browser knows, such as a `url` in `src/hooks.client.js`, still win: the client closes the early socket, opens its own, and remembers that in `sessionStorage`. That is one needless upgrade for each tab, so switch the early one off:
 
-```js
+```js fragment
 adapter({ websocket: { earlyConnection: false } })
 ```
 
